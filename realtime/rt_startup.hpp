@@ -38,15 +38,20 @@ inline void flush_subnormals() noexcept {
 
 // Call from the miniaudio worker's backend START hook, before ALSA prefill can
 // invoke dataCallback. Nothing in this function is called by processBlock().
-inline int initialize_audio_thread() noexcept {
 #ifdef __linux__
-    cpu_set_t cpuset;
-    CPU_ZERO(&cpuset);
-    CPU_SET(1, &cpuset);
-
-    int error = pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset);
-    if (error) {
-        return error;
+inline int initialize_audio_thread(int cpu, int priority) noexcept {
+    if (cpu >= 0) {
+        cpu_set_t cpuset;
+        CPU_ZERO(&cpuset);
+        CPU_SET(cpu, &cpuset);
+        int error = pthread_setaffinity_np(pthread_self(), sizeof(cpuset), &cpuset);
+        if (error) {
+            return error;
+        }
+    }
+    flush_subnormals();
+    if (priority == 0) {
+        return 0;
     }
 
     // Touch sufficient worker stack before raising FIFO priority.
@@ -55,14 +60,10 @@ inline int initialize_audio_thread() noexcept {
         prefault[i] = 0;
     }
 
-    flush_subnormals();
     sched_param scheduling{};
-    scheduling.sched_priority = 90;
+    scheduling.sched_priority = priority;
     return pthread_setschedparam(pthread_self(), SCHED_FIFO, &scheduling);
-#else
-    flush_subnormals();
-    return ENOTSUP;
-#endif
 }
+#endif
 
 }  // namespace cv_daw

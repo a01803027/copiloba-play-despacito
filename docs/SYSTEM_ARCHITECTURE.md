@@ -218,10 +218,10 @@ Esta política prioriza continuidad musical en Mac y **no demuestra <35 ms**.
 
 | macOS | OpenSTLinux STM32 |
 | --- | --- |
-| miniaudio `ma_backend_coreaudio`, salida predeterminada | miniaudio `ma_backend_alsa`, `hw:0,0` |
-| Sin pedir SCHED_FIFO ni fijar CPU 1 | Afinidad, FIFO 90 y mlockall en inicialización Linux |
+| miniaudio `ma_backend_coreaudio`, salida predeterminada | miniaudio `ma_backend_alsa`, PCM seleccionado tras inventario |
+| Sin pedir SCHED_FIFO ni fijar CPU 1 | Afinidad, FIFO y mlockall opcionales en inicialización Linux |
 | Apple Silicon: FTZ y NEON disponibles | Cortex-A35: FTZ y NEON; opción específica de compilación |
-| 48 kHz estéreo float en callback; CoreAudio puede adaptar dispositivo | Se verifica geometría nativa ALSA 128 frames / dos periodos |
+| 48 kHz estéreo float en callback; CoreAudio puede adaptar dispositivo | 48 kHz estéreo comprobados al abrir ALSA. Se solicitan 128 frames y dos períodos y se informa la geometría efectiva. |
 | Validación funcional y mediciones estadísticas | Requiere medición de WCET, IRQ, prioridades, fallos de página y XRUNs |
 
 Dentro de `processBlock()` no hay asignaciones, locks, archivos, consola ni llamadas

@@ -32,6 +32,23 @@ def default_build_dir():
 
 def start_engine(args):
     command = [str(Path(args.engine).resolve()), '--profile']
+    if getattr(args, 'performance', False):
+        command += ['--performance', str(args.bpm)]
+        if args.stems:
+            command += ['--stems', str(args.bpm), *(str(Path(stem).resolve()) for stem in args.stems)]
+            if args.follow_bounce:
+                command += ['--stretch-stems']
+        if args.samples:
+            command += ['--samples', *(str(Path(sample).resolve()) for sample in args.samples)]
+    if sys.platform == 'linux' and not args.offline_audio:
+        for attr, flag in (('alsa_device', '--alsa-device'), ('period', '--period'),
+                           ('periods', '--periods'), ('audio_cpu', '--audio-cpu'),
+                           ('fifo_priority', '--fifo-priority')):
+            value = getattr(args, attr, None)
+            if value is not None:
+                command += [flag, str(value)]
+        if getattr(args, 'mlock', False):
+            command += ['--mlock']
     if args.offline_audio:
         command += ['--offline', str(math.ceil((args.seconds + 5 if args.seconds else 3600) * 375))]
         if args.record:
@@ -42,7 +59,7 @@ def start_engine(args):
     if getattr(args, 'live_record', None) and not args.offline_audio:
         Path(args.live_record).parent.mkdir(parents=True, exist_ok=True)
         command += ['--live-record', str(args.live_record)]
-    if args.seconds and not args.offline_audio:
+    if args.seconds and not args.offline_audio and not getattr(args, 'performance', False):
         command += ['--seconds', str(args.seconds + 10)]
     process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, bufsize=1)
     selector = selectors.DefaultSelector()
@@ -76,6 +93,16 @@ def _clear_one_shots(features):
     return features
 
 
+def add_linux_audio_options(parser):
+    if sys.platform == 'linux':
+        parser.add_argument('--alsa-device', help='PCM comprobado con aplay -L')
+        parser.add_argument('--period', type=int, help='Frames solicitados por período (128 por defecto)')
+        parser.add_argument('--periods', type=int, help='Períodos solicitados (2 por defecto)')
+        parser.add_argument('--audio-cpu', type=int, help='CPU comprobada para el hilo ALSA')
+        parser.add_argument('--fifo-priority', type=int, help='Prioridad SCHED_FIFO del hilo ALSA')
+        parser.add_argument('--mlock', action='store_true', help='Solicita mlockall en el motor')
+
+
 def _build_parser():
     p = argparse.ArgumentParser(description='CV-DAW — Instrumento musical interactivo por movimientos y danza')
     p.add_argument('--mode', choices=('mock', 'camera', 'video'), default='camera')
@@ -100,6 +127,7 @@ def _build_parser():
     p.add_argument('--diagnose-dir', type=Path, default=ROOT / 'artifacts')
     p.add_argument('--no-window', action='store_true')
     p.add_argument('--metrics', type=Path)
+    add_linux_audio_options(p)
     return p
 
 
