@@ -22,6 +22,9 @@ import random
 from .arrangement import PhraseSequencer, SectionController, strum_chord_schedule
 from .features import Features, clamp
 from .moves import is_custom_move
+from .moves.arbiter import HIP_DROPS
+from .moves.custom_fx import CustomMoveDirector, MOODS
+from .moves.dtw import _parse_label_side
 from .procedural import degree_to_midi, quantize_gesture_frame, voice_lead
 from .styles import REGISTRY, STYLE_ORDER, STYLES, StyleBlueprint, get_style
 
@@ -29,7 +32,6 @@ RATE = 48000
 RISER_MIDI = 120  # Dedicated warm Atmospheric Shimmer Swell voice in C++20 DSP (limb 1)
 KICK_MIN_GAP_FRAMES = int(RATE * 0.19)  # 190 ms arbitration prevents double-flammed kick flooding
 MOVE_HIT_CUSHION_FRAMES = 160           # 3.3 ms immediate response (>128-frame DSP block, zero late cmds)
-CUSTOM_GROOVE_TICKS = 48                # 3 full bars (48 sixteenth notes) of groove/section shift per custom move
 SCALE = (0, 2, 3, 5, 7, 8, 10)
 PROGRESSION = (0, 5, 3, 4)
 
@@ -71,6 +73,8 @@ class Composer:
         self._wave_dir = 0          # +1 L->R, -1 R->L
         self._wave_start = -1e9
         self._lead_duck_until_frame = -1
+        self.custom_fx = CustomMoveDirector()
+        self.hip_pocket_until_tick = -1
         self.custom_groove_until_tick = -1
         self.custom_groove_flavor = -1
         self.custom_groove_name = ''
@@ -162,6 +166,7 @@ class Composer:
         return (
             features.legs_visible
             and lower_drive < 0.14
+            and self.tick >= self.hip_pocket_until_tick
             and not self.custom_groove_active
             and self.section != 'DROP'
         )
@@ -189,7 +194,7 @@ class Composer:
         frozen = features.body_frozen
         rise = features.soundwave_rise
         squat = features.squat_depth
-        antic = getattr(features, 'tier2_anticipation', 0.0)
+        antic = features.custom_move_fluency if features.custom_move_label else features.tier2_anticipation
         cg_active = self.custom_groove_active
 
         punch = self.strike_punch * math.exp(-max(0.0, self._last_seconds - self.strike_punch_at) / 0.18)
@@ -223,6 +228,10 @@ class Composer:
         else:
             groove_drive = lower_drive
 
+        groove_drive = clamp(groove_drive + 0.16 * features.custom_move_fluency)
+        if self.tick < self.hip_pocket_until_tick:
+            groove_drive = max(0.52, groove_drive)
+
         cut_mult = 0.08 if (choke or frozen) else (0.45 if in_buildup else (1.12 if in_drop else 1.0))
         beat_mult = 1.0 if self.beat_active else 0.08
         sparse_drum_mult = 0.42 if sparse_feet else 1.0
@@ -242,7 +251,7 @@ class Composer:
         pad_cut = (
             (p.cutoff_pad_range[0] + (p.cutoff_pad_range[1] - p.cutoff_pad_range[0]) * pad_bright)
             * level_mod * shrug_sweep * squat_filter
-            + 1400.0 * punch + 950.0 * rise + 650.0 * antic + cg_cut_boost
+            + 1400.0 * punch + 950.0 * rise + 650.0 * antic + cg_cut_boost + self.custom_fx.cutoff
         )
         if choke:
             pad_cut = min(pad_cut, 1300.0)
@@ -252,7 +261,7 @@ class Composer:
         lead_cut = (
             (p.cutoff_lead_range[0] + (p.cutoff_lead_range[1] - p.cutoff_lead_range[0]) * lead_bright)
             * level_mod * shrug_sweep * squat_filter
-            + 3200.0 * punch + 1100.0 * rise + 850.0 * antic + cg_cut_boost
+            + 3200.0 * punch + 1100.0 * rise + 850.0 * antic + cg_cut_boost + self.custom_fx.cutoff
         )
         if choke:
             lead_cut = min(lead_cut, 1700.0)
@@ -289,13 +298,13 @@ class Composer:
             'bpm': self.bpm,
             'energy': features.energy,
             'cutoff': [pad_cut, lead_cut, bass_cut, drum_cut],
-            'reverb': [pad_rev, lead_rev, 0.03, 0.02],
+            'reverb': [clamp(pad_rev + self.custom_fx.reverb), clamp(lead_rev + self.custom_fx.reverb), 0.03, 0.02],
             'gain': [pad_level * 0.96, lead_level * 0.96, bass_level * 0.72, drum_level * 0.82],
             'bend': [0.0, lead_bend, 0.0, 0.0],
             'pan': [pad_pan, lead_pan, 0.0, clamp(0.14 * features.shoulder_tilt, -0.25, 0.25)],
             'delay_send': delay_send,
             'resonance': resonance,
-            'sidechain': clamp(p.sidechain * sc_drive * (0.0 if (choke or frozen or in_buildup or not self.beat_active) else 1.0), 0.0, 0.78),
+            'sidechain': clamp((p.sidechain * sc_drive + self.custom_fx.sidechain) * (0.0 if (choke or frozen or in_buildup or not self.beat_active) else 1.0), 0.0, 0.78),
         }
 
     @staticmethod
@@ -365,6 +374,12 @@ class Composer:
         self._last_kick_frame = target_frame
         events.append(Event(3, 0, 36, vel, target_frame))
         return True
+
+    def _custom_drum(self, events: list[Event], note: int, velocity: float, frame: int):
+        if note == 36:
+            self._try_emit_kick(events, frame, velocity)
+        else:
+            events.append(Event(3, 0, note, velocity, frame))
 
     def _emit_drop_impact(self, q_frame: int, features: Features, events: list[Event]):
         p = self.profile
@@ -558,15 +573,31 @@ class Composer:
                 ))
                 drop_fired = True
 
+            elif mv.kind in HIP_DROPS:
+                sound = mv.sound_profile or self.custom_fx.profile('QUADRADINHO')
+                side_note = sound.left_hit if mv.side == 'left' else sound.right_hit
+                for drum in dict.fromkeys((side_note, sound.layer_hit)):
+                    self._custom_drum(events, drum, mv.intensity, hit_frame)
+                if sound.sub:
+                    root = max(28, min(52, degree_to_midi(self.chord_degree, p.base_midi - 12, p.scale)))
+                    events.extend((Event(2, 0, root, 0.72 * mv.intensity, hit_frame),
+                                   Event(2, 1, root, 0.0, hit_frame + int(0.10 * RATE))))
+                self.hip_pocket_until_tick = self.tick + 6
+                self.custom_fx.strike(sound, mv.intensity, seconds)
+
             elif is_custom_move(mv.kind):
                 # Custom Tier 2 (DTW / Keras TCN) Move -> Shifts the Groove & Section for the next 3 full bars!
                 base_flavor = sum(ord(c) for c in mv.kind) % 3
-                if self.custom_groove_active and self.custom_groove_flavor == base_flavor:
+                sound = mv.sound_profile or self.custom_fx.profile(mv.kind, mv.side)
+                self.custom_fx.strike(sound, mv.intensity, seconds)
+                if sound.mood in MOODS:
+                    self.custom_groove_flavor = MOODS.index(sound.mood)
+                elif self.custom_groove_active and self.custom_groove_flavor == base_flavor:
                     self.custom_groove_flavor = (self.custom_groove_flavor + 1) % 3
                 else:
                     self.custom_groove_flavor = base_flavor
                 self.custom_groove_name = mv.kind
-                self.custom_groove_until_tick = self.tick + CUSTOM_GROOVE_TICKS
+                self.custom_groove_until_tick = self.tick + 16 * sound.bars
                 self.phrase_number = None  # Force immediate harmonic transition onto the new groove's chord!
                 self.beat_active = True
 
@@ -583,7 +614,14 @@ class Composer:
                 self.prev_chord_notes = trans_notes
                 for note, vel, on_f, off_f in strum_chord_schedule(trans_notes, q_trans, p.strum_ms, int(RATE * 1.1), 0.68):
                     events.extend((Event(0, 0, note, vel, on_f), Event(0, 1, note, 0.0, off_f)))
-                events.append(Event(3, 0, 46, clamp(0.58 + 0.20 * mv.intensity), q_trans))
+                self._custom_drum(events, sound.percussion, clamp(0.58 + 0.20 * mv.intensity), q_trans)
+                for step, degree in enumerate(sound.riff):
+                    on = q_trans + round(step * interval)
+                    off = on + round(0.72 * interval)
+                    note = degree_to_midi(self.chord_degree + degree, p.base_midi + 12, p.scale)
+                    events.extend((Event(1, 0, note, 0.70 * mv.intensity, on), Event(1, 1, note, 0.0, off)))
+                if sound.riff:
+                    self._lead_duck_until_frame = max(self._lead_duck_until_frame, q_trans + round(len(sound.riff) * interval))
                 if self.custom_groove_flavor == 2:
                     drop_fired = True
 
@@ -638,6 +676,9 @@ class Composer:
 
         # Translate recognized Upper & Lower body moves cleanly!
         drop_fired = self._translate_moves(features, frame, seconds, interval, events)
+        kind, side = _parse_label_side(features.custom_move_label)
+        sound = features.custom_move_profile or self.custom_fx.profile(kind, side)
+        self.custom_fx.shape(sound, features.custom_move_fluency, seconds)
         lower_drive = self._lower_body_drive(features)
         section_energy = clamp(0.68 * lower_drive + 0.32 * live_energy) if features.legs_visible else live_energy
         self.section = self.sections.update(section_energy, features, seconds, drop_trigger=drop_fired)
@@ -757,6 +798,11 @@ class Composer:
                 if slot % 2 == 0:
                     roll_vel = clamp(0.28 + 0.44 * features.shoulder_lift, 0.26, 0.74)
                     events.append(Event(3, 0, 38, roll_vel, target))
+            elif drums_playing and (self.tick < self.hip_pocket_until_tick or (cg_now and self.custom_groove_name == 'QUADRADINHO')):
+                if slot in (0, 6, 10):
+                    self._try_emit_kick(events, target, 0.68)
+                if slot in (3, 7, 14):
+                    events.append(Event(3, 0, 37, 0.46, target + swing_amt))
             elif sparse_feet and drums_playing:
                 if slot == 0 and self.section in ('GROOVE', 'CHORUS'):
                     self._try_emit_kick(events, target, 0.38)

@@ -37,6 +37,8 @@
 
 ---
 
+Recorded moves can have a sound profile beside their clips. For the JSON fields, hip-drop accents, and complexity scoring, see [Playing and voicing custom moves](CUSTOM_MOVES_FX.md).
+
 ## 2. Reading the Moves Lab HUD
 
 When running live, Moves Lab opens a clean OpenCV window with **zero audio engine overhead**:

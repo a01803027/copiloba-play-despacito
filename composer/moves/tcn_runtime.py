@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections import deque
 from pathlib import Path
 import numpy as np
-from .dtw import DEFAULT_WINDOW_SECONDS, NULL_CLASSES, _parse_label_side, resample_sequence
+from .dtw import DEFAULT_WINDOW_SECONDS, NULL_CLASSES, _parse_label_side, biomechanical_complexity, resample_sequence
 from .recognizer import MoveEvent
 
 
@@ -127,6 +127,7 @@ class TemporalMoveClassifier:
 
     def reset(self):
         self._buf: deque[tuple[float, tuple[float, ...]]] = deque(maxlen=180)
+        self.label_complexities: dict[str, float] = {}
         self._ema = np.zeros(len(self.model.classes), dtype=np.float32)
         self._active: dict[str, bool] = {c: False for c in self.model.classes}
         self._cooldowns: dict[str, float] = {}
@@ -186,6 +187,9 @@ class TemporalMoveClassifier:
         if best_cls.lower() in NULL_CLASSES:
             return events
 
+        if best_p >= min(0.48, self.enter_threshold):
+            self.label_complexities[best_cls] = biomechanical_complexity(window)
+
         if (
             best_p >= self.enter_threshold
             and not self._active.get(best_cls, False)
@@ -194,6 +198,6 @@ class TemporalMoveClassifier:
             self._active[best_cls] = True
             self._cooldowns[best_cls] = timestamp
             kind, side = _parse_label_side(best_cls)
-            events.append(MoveEvent(kind=kind, side=side, intensity=max(0.70, best_p)))
+            events.append(MoveEvent(kind, side, max(0.70, best_p), complexity=self.label_complexities[best_cls]))
 
         return events

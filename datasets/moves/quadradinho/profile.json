@@ -1,0 +1,17 @@
+{
+  "riff": [
+    0,
+    -2,
+    0
+  ],
+  "percussion": 56,
+  "mood": "tension",
+  "bars": 3,
+  "left_hit": 64,
+  "right_hit": 56,
+  "layer_hit": 62,
+  "sub": true,
+  "filter_hz": 680,
+  "reverb": 0.09,
+  "sidechain": 0.25
+}

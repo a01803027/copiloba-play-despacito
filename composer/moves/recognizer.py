@@ -23,6 +23,7 @@ import math
 from typing import Iterable
 from ..kinematics.filters import clamp
 from .arbiter import MoveArbiter
+from .custom_fx import SoundProfile
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,8 @@ class MoveEvent:
     side: str = 'both'      # 'left' | 'right' | 'both' | 'lr' | 'rl'
     intensity: float = 1.0  # 0..1 expressive strength
     progress: float = 1.0   # 0..1 continuous progress where applicable
+    complexity: float = 0.0
+    sound_profile: SoundProfile | None = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +118,7 @@ class BodyMoveRecognizer:
         glitch_joints: tuple[str, ...] = (),
         extra_candidates: Iterable[MoveEvent] = (),
         tier2_confidence: float = 0.0,
+        tier2_complexity: float = 0.0,
     ) -> MoveSnapshot:
         clamped_dt = min(max(dt, 1e-3), 0.2)
         sample = {
@@ -375,6 +379,7 @@ class BodyMoveRecognizer:
             soundwave_rise=soundwave_rise,
             arms_crossed=self._arms_crossed,
             tier2_confidence=tier2_confidence,
+            tier2_complexity=tier2_complexity,
         )
 
         active_label = self._last_label if timestamp < self._last_label_until else (
