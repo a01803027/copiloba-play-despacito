@@ -2,6 +2,8 @@
 
 Read this file **before** planning or editing code on any branch. CV-DAW is a **hard real-time** full-body interactive musical instrument and wearable LED system developed on **macOS (Apple Silicon)** and deployed onto the **STM32MP257F-DK** embedded Linux/NPU platform + **ESP32 BLE Wearable Shirt**.
 
+> **Active Two-Agent Parallel Sprint**: If you are assigned as **Agent 1** (Real Instruments, Play Modes A/B/D & Christmas Easter Egg) or **Agent 2** (Fluent Custom Moves, *Quadradinho* Hip-Drop Beats, Personalized Move Profiles & Complexity Priority), read **[docs/PARALLEL_AGENTS_PLAN.md](docs/PARALLEL_AGENTS_PLAN.md)** first and stay strictly inside your assigned file column!
+
 Every agent working in parallel across branches **must** uphold the hardware, real-time, and interface contracts below so branches merge cleanly and never break embedded deployment.
 
 ---
