@@ -52,6 +52,38 @@ def resample_sequence(
     return out
 
 
+def biomechanical_complexity(seq: np.ndarray) -> float:
+    """Score ten independent motion signals in the legacy 24-D pose vector.
+
+    Eight joint trajectories (shoulders, elbows, wrists, knees) plus hip
+    elevation and torso lean. Exclude redundant wrist velocities and bends.
+    """
+    motion = np.asarray(seq)
+    if motion.ndim != 2 or motion.shape[1] != FEATURE_DIM or len(motion) < 3:
+        return 0.0
+    # Fixed sample count makes the reversal deadband comparable at different FPS.
+    times = np.linspace(0, len(motion) - 1, 16)
+    left = times.astype(np.intp)
+    weight = (times - left)[:, None]
+    motion = motion[left] + weight * (motion[np.minimum(left + 1, len(motion) - 1)] - motion[left])
+    if not np.isfinite(motion).all():
+        return 0.0
+    coords = motion[:, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 19, 20, 21]].reshape(16, 8, 2)
+    # Use the larger-excursion axis per joint so a diagonal counts only once.
+    axes = np.ptp(coords, axis=0).argmax(axis=1)
+    signals = np.column_stack((coords[:, np.arange(8), axes], motion[:, 22:24]))
+    spans = np.ptp(signals, axis=0)
+    active = spans >= 0.12
+    if not np.any(active):
+        return 0.0
+    changes = np.diff(signals[:, active], axis=0)
+    turns = 0
+    for delta in changes.T:
+        direction = np.sign(delta[np.abs(delta) > 0.018])
+        turns += min(3, np.count_nonzero(np.diff(direction)))
+    return float(0.55 * active.mean() + 0.25 * np.minimum(spans / 0.8, 1).mean() + 0.20 * turns / 30)
+
+
 def extract_time_window(
     features: np.ndarray,
     timestamps: np.ndarray | None = None,
@@ -196,6 +228,7 @@ class StreamingDtwMatcher:
         self.eval_stride = max(1, eval_stride)
         self.templates: dict[str, list[np.ndarray]] = {}
         self.label_durations: dict[str, float] = {}
+        self.label_complexities: dict[str, float] = {}
         self.label_thresholds: dict[str, float] = {}
 
         if templates:
@@ -206,6 +239,7 @@ class StreamingDtwMatcher:
                 if not resampled:
                     continue
                 self.templates[lbl] = resampled
+                self.label_complexities[lbl] = float(np.median([biomechanical_complexity(s) for s in resampled]))
                 self.label_durations[lbl] = float(
                     label_durations[lbl] if (label_durations and lbl in label_durations) else window_seconds
                 )
@@ -330,7 +364,7 @@ class StreamingDtwMatcher:
 
         self._cooldowns[best.label] = timestamp
         kind, side = _parse_label_side(best.label)
-        return [MoveEvent(kind=kind, side=side, intensity=max(0.65, best.confidence))]
+        return [MoveEvent(kind, side, max(0.65, best.confidence), complexity=self.label_complexities[best.label])]
 
 
 def _parse_label_side(label: str) -> tuple[str, str]:

@@ -1,0 +1,14 @@
+{
+  "riff": [
+    0,
+    2,
+    4,
+    2
+  ],
+  "percussion": 39,
+  "mood": "bright",
+  "bars": 3,
+  "filter_hz": 1350,
+  "reverb": 0.2,
+  "sidechain": 0.16
+}
