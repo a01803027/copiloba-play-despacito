@@ -402,6 +402,48 @@ int main() {
         CHECK(local->telemetry.invalid_commands.load() == 0);
     }
 
+    // 13. Real Acoustic/Band Instruments (Presets 18..24) & Expanded Percussion (37..83) with zero allocs
+    {
+        auto local = std::make_unique<SharedMemory>();
+        auto bus = std::make_unique<StemBus>();
+        std::array<float, 2048> hit{};
+        hit.fill(0.35f);
+        std::array<SampleView, 4> kit{{
+            {hit.data(), 1024, 2}, {hit.data(), 1024, 2},
+            {hit.data(), 1024, 2}, {hit.data(), 1024, 2},
+        }};
+        AudioEngine e(*local, *tables, kit, *bus);
+
+        // Verify Grand Piano (18), Nylon Guitar (19), Steel Guitar (20), Electric Guitar (21),
+        // Electric/Slap Bass (22), Upright Bass (23), and Christmas Sleigh Bells & Celesta (24).
+        for (uint8_t pid = 18; pid <= 24; ++pid) {
+            LimbID limb = LimbID(pid % 3);
+            CHECK(local->commands.try_push({limb, EventType::PRESET_CHANGE, pid, 0, 0.f, 0}));
+            CHECK(local->commands.try_push({limb, EventType::NOTE_ON, uint8_t(40 + (pid - 18) * 5), 0, 0.88f, 0}));
+        }
+        // Verify Drum Kit assigned to ANY limb + all new percussion articulations (including Cowbell 56,
+        // Tamborzao 62, Phone Beat 64, and Sleigh Bells 83).
+        CHECK(local->commands.try_push({LimbID::R_LEG, EventType::PRESET_CHANGE, 14, 0, 0.f, 0}));
+        for (uint8_t p_note : {uint8_t(37), uint8_t(39), uint8_t(41), uint8_t(45), uint8_t(48),
+                               uint8_t(51), uint8_t(56), uint8_t(60), uint8_t(61), uint8_t(62),
+                               uint8_t(64), uint8_t(83)}) {
+            CHECK(local->commands.try_push({LimbID::R_LEG, EventType::NOTE_ON, p_note, 0, 0.90f, 0}));
+        }
+
+        float inst_peak = 0.f;
+        for (unsigned i = 0; i < 32; ++i) {
+            no_allocations = true;
+            e.processBlock(output.data(), 128);
+            no_allocations = false;
+            for (float value : output) {
+                CHECK(finite(value) && std::abs(value) <= 1.f);
+                inst_peak = std::max(inst_peak, std::abs(value));
+            }
+        }
+        CHECK(inst_peak > 1e-2f);
+        CHECK(local->telemetry.invalid_commands.load() == 0);
+    }
+
 #ifdef __linux__
     // Kernel-enforced zero-system-call test, including libc/vDSO-fallback paths.
     {

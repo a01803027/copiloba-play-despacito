@@ -9,14 +9,13 @@ import selectors
 import subprocess
 import sys
 import time
-from .brain import Composer
 from .cameras import resolve_camera
 from .diagnose import write_report
 from .features import FeatureExtractor, mock_features
 from .ipc import Bridge
+from .modes import AIR_INSTRUMENTS, EXTENDED_STYLE_ORDER, PLAY_MODES, PerformanceController
 from .moves import CANONICAL_JOINTS
 from .recorder import SessionRecorder
-from .styles import STYLE_ORDER
 from .ui import draw_hud, handle_window_key
 from .vision import AsyncPoseWorker, LatestCamera, create_pose_backend
 from .wearable import DEFAULT_DEVICE_NAME, create_shirt_orchestrator
@@ -91,8 +90,16 @@ def _clear_one_shots(features):
 def _build_parser():
     p = argparse.ArgumentParser(description='CV-DAW — Instrumento musical interactivo por movimientos y danza')
     p.add_argument('--mode', choices=('mock', 'camera', 'video'), default='camera')
-    p.add_argument('--genre', '--style', dest='genre', choices=STYLE_ORDER, default='house',
-                   help='Estilo inicial (1-6 o N/P en vivo)')
+    p.add_argument('--genre', '--style', dest='genre', choices=EXTENDED_STYLE_ORDER, default='house',
+                   help='Estilo inicial (1-8 o N/P en vivo; incluye unplugged y funk_band)')
+    p.add_argument('--play-mode', choices=PLAY_MODES, default='band',
+                   help='Modo de juego: band (banda cuerpo completo), limbs (instrumento por extremidad), air (Air Guitar/Piano/Drums)')
+    p.add_argument('--limb-presets', default=None,
+                   help='Instrumentos L_ARM,R_ARM,L_LEG,R_LEG para --play-mode limbs (ej. piano,electric_guitar,electric_bass,drums)')
+    p.add_argument('--air-instrument', choices=AIR_INSTRUMENTS, default='guitar',
+                   help='Instrumento principal para --play-mode air (guitar, piano, drums)')
+    p.add_argument('--christmas', action='store_true',
+                   help='Activa Easter Egg navideño (Cascabeles + Celesta; también con tecla J en vivo)')
     p.add_argument('--video', type=Path)
     p.add_argument('--camera', type=int, default=None, help='Índice de cámara (por defecto webcam integrada)')
     p.add_argument('--gstreamer', type=str, default=None, help='Pipeline GStreamer opcional (e.g. STM32MP257F-DK CSI/V4L2)')
@@ -182,7 +189,15 @@ def main():
         default_tcn = ROOT / 'models/dance_tcn.npz'
         if default_tcn.is_file():
             tcn_path = default_tcn
-    composer = Composer(args.seed, genre=args.genre, tempo_lock=args.tempo_lock)
+    composer = PerformanceController(
+        args.seed,
+        genre=args.genre,
+        tempo_lock=args.tempo_lock,
+        play_mode=args.play_mode,
+        limb_presets=args.limb_presets,
+        air_instrument=args.air_instrument,
+        christmas=args.christmas,
+    )
     extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir)
     flash_state = {'move': ('', 0.0)}
     report: dict = {}
@@ -247,8 +262,8 @@ def main():
             cv2.namedWindow('CV-DAW Studio', cv2.WINDOW_NORMAL)
             cv2.resizeWindow('CV-DAW Studio', 960, 720)
         print(
-            f'{composer.preset} ({composer.bpm:.0f} BPM) — 11 movimientos corporales y de piernas activos '
-            f'(Punch, Brazos Arriba=Soundwave, X=Cut, ArmWave, Rodilla, Sentadilla, Salto). 1-6 estilo, q salir.',
+            f'[{composer.mode_badge}] {composer.preset} ({composer.bpm:.0f} BPM) — '
+            f'[1-8] estilo, [M] modo (Band/Limbs/Air), [I] instrumento/rig, [Z/X/C/V] extremidad, [J] Xmas, [q] salir.',
             flush=True,
         )
 

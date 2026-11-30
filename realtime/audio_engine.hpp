@@ -168,19 +168,12 @@ class AudioEngine {
         SampleView asset{};
         bool is_drum_kit = false;
 
-        if (limb == 3 && p >= 12 && p < 12 + drum_kit_count) {
+        if (p >= 12 && p < 12 + drum_kit_count) {
             is_drum_kit = true;
             unsigned kit_idx = p - 12;
             unsigned idx = (note == 36) ? 0u : (note == 38) ? 1u : (note == 42 || note == 46) ? 2u : 3u;
             asset = drum_kits_[kit_idx][idx].samples ? drum_kits_[kit_idx][idx] : samples_[idx];
-            if (idx == 0) {
-                sidechain_peak_ = 1.f;
-            }
-        } else if (p == 12) {
-            is_drum_kit = true;
-            unsigned idx = (note == 36) ? 0u : (note == 38) ? 1u : (note == 42 || note == 46) ? 2u : 3u;
-            asset = samples_[idx];
-            if (idx == 0) {
+            if (note == 36 || note == 62) {
                 sidechain_peak_ = 1.f;
             }
         } else if (p >= 2 && p < 6) {
@@ -252,7 +245,7 @@ class AudioEngine {
                 break;
 
             case EventType::PRESET_CHANGE:
-                if (c.note_or_param < 12 + drum_kit_count) {
+                if (c.note_or_param <= max_preset_id) {
                     preset_[l] = c.note_or_param;
                 } else {
                     ++invalid_;
@@ -407,12 +400,15 @@ public:
                 bus.l = filters_[l][0].next(bus.l).low;
                 bus.r = filters_[l][1].next(bus.r).low;
 
-                // Carve sub-bass mud + add studio presence EQ & chorus on studio synth presets (8..14).
-                if (l == 0 && preset_[l] >= 8) {
+                // Carve sub-bass mud + add studio presence EQ & chorus on melodic/harmonic presets
+                // (skip HPF if a Drum Kit 12..17 or Bass 11/22/23 is assigned to L_ARM/R_ARM in Limb Mode!).
+                bool is_low_end_inst = (preset_[l] == 11 || (preset_[l] >= 12 && preset_[l] <= 17) || preset_[l] == 22 || preset_[l] == 23);
+                if (l == 0 && preset_[l] >= 8 && !is_low_end_inst) {
                     bus.l = hpf_[0][0].next(bus.l);
                     bus.r = hpf_[0][1].next(bus.r);
-                    bus = pad_eq_.next(pad_chorus_.next(bus, 0.26f));
-                } else if (l == 1 && preset_[l] >= 8) {
+                    float chorus_mix = (preset_[l] == 18 || preset_[l] == 19 || preset_[l] == 20) ? 0.10f : 0.26f;
+                    bus = pad_eq_.next(pad_chorus_.next(bus, chorus_mix));
+                } else if (l == 1 && preset_[l] >= 8 && !is_low_end_inst) {
                     bus.l = hpf_[1][0].next(bus.l);
                     bus.r = hpf_[1][1].next(bus.r);
                     bus = lead_eq_.next(bus);

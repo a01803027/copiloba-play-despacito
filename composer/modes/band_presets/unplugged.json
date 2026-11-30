@@ -1,0 +1,47 @@
+{
+  "key": "unplugged",
+  "label": "Acoustic Unplugged (Piano & Nylon Guitar)",
+  "order": 7,
+  "base_midi": 52,
+  "scale": [0, 2, 3, 5, 7, 9, 10],
+  "bpm_default": 94,
+  "bpm_min": 78,
+  "bpm_max": 110,
+  "swing": 0.06,
+  "presets": [18, 19, 23, 17],
+  "strum_ms": 22,
+  "progression": [
+    {"degree": 0, "name": "Em9", "voicing": [0, 2, 4, 8]},
+    {"degree": 5, "name": "Cmaj9", "voicing": [0, 2, 4, 8]},
+    {"degree": 2, "name": "G6", "voicing": [0, 2, 4, 5]},
+    {"degree": 6, "name": "Dadd9", "voicing": [0, 2, 4, 8]}
+  ],
+  "bright_chord": {"degree": 2, "name": "Gmaj9", "voicing": [0, 2, 4, 8]},
+  "tension_chord": {"degree": 4, "name": "Bm7", "voicing": [0, 2, 4, 6]},
+  "comping_steps": [0, 6, 12],
+  "chord_duration_s": 2.1,
+  "motifs": {
+    "a": [[0, 4, 3], [3, 2, 2], [6, 4, 3], [10, 6, 2], [12, 4, 4]],
+    "b": [[0, 7, 2], [2, 6, 2], [4, 4, 3], [8, 2, 3], [12, 0, 4]]
+  },
+  "bass_pattern": [[0, 0, 4], [6, 4, 2], [8, 0, 4], [14, 2, 2]],
+  "drums": {
+    "kick_groove": [0, 8],
+    "kick_full": [0, 6, 8],
+    "snare": [4, 12],
+    "hat_groove": [0, 4, 8, 12],
+    "hat_full": [0, 2, 4, 6, 8, 10, 12, 14],
+    "open_hat": [14],
+    "ghost_snare": [7, 15],
+    "fill_bar4": [[12, 37], [14, 45], [15, 41]]
+  },
+  "fx": {
+    "cutoff_pad": [2400, 9600],
+    "cutoff_lead": [2600, 10800],
+    "reverb_pad": [0.22, 0.46],
+    "reverb_lead": [0.18, 0.40],
+    "delay_send": 0.20,
+    "resonance": 0.78,
+    "sidechain": 0.16
+  }
+}

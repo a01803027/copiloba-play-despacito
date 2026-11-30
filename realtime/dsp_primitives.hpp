@@ -15,6 +15,7 @@ namespace cv_daw {
 
 inline constexpr uint32_t sample_rate = 48000;
 inline constexpr uint32_t block_frames = 128;
+inline constexpr uint32_t max_preset_id = 24;
 #ifndef CV_DAW_VOICES_PER_LIMB
 #define CV_DAW_VOICES_PER_LIMB 12
 #endif
@@ -284,14 +285,18 @@ public:
 };
 
 struct Voice {
+    static constexpr uint32_t wg_size = 2048;
+
     Adsr envelope;
     SampleView sample{};
     CytomicSvf vfilt_l{};
     CytomicSvf vfilt_r{};
+    std::array<float, wg_size> wg_buf_{};
 
     float phase = 0.f;
     float phase2 = 0.f;
     float phase3 = 0.f;
+    float phase4 = 0.f;
     float increment = 0.f;
     float gain = 0.f;
     float mod_env = 0.f;
@@ -302,6 +307,13 @@ struct Voice {
     float filt_depth = 0.f;
     float filt_res = 0.85f;
 
+    uint32_t wg_write = 0;
+    float wg_lp = 0.f;
+    float wg_feedback = 0.997f;
+    float wg_damp = 0.45f;
+    float body_z1 = 0.f;
+    float body_z2 = 0.f;
+
     double sample_position = 0.0;
     uint32_t age = 0;
     uint32_t max_age = 2 * sample_rate;
@@ -311,11 +323,19 @@ struct Voice {
     uint8_t band = 0;
     uint8_t preset_id = 0;
     uint8_t drum = 0;
+    uint8_t proc_perc = 0;
 
     bool active = false;
     bool is_sample = false;
     bool is_sine = false;
     bool use_vfilt = false;
+    bool use_waveguide = false;
+
+    static bool is_procedural_percussion(uint8_t n) noexcept {
+        return n == 37 || n == 39 || n == 41 || n == 45 || n == 48
+            || n == 49 || n == 51 || n == 56 || n == 60 || n == 61
+            || n == 62 || n == 64 || n == 83;
+    }
 
     void start(
         uint8_t n,
@@ -329,6 +349,7 @@ struct Voice {
         phase = 0.f;
         phase2 = 0.17f;
         phase3 = 0.61f;
+        phase4 = 0.37f;
         sample_position = 0.0;
         age = 0;
         increment = tables.increments[n];
@@ -338,9 +359,9 @@ struct Voice {
         drum = (preset == 6 || preset == 7) ? uint8_t(preset - 5) : 0;
         noise = 1234567u + uint32_t(n) * 2654435761u;
 
-        bool is_crash = (is_drum_kit && n == 49);
+        proc_perc = (is_drum_kit && is_procedural_percussion(n)) ? n : 0;
         bool is_riser = (!is_drum_kit && preset >= 8 && n == 120);
-        is_sample = (preset >= 2 && preset < 6) || (is_drum_kit && !is_crash);
+        is_sample = (preset >= 2 && preset < 6) || (is_drum_kit && proc_perc == 0);
         is_sine = (preset == 1);
         sample = asset;
         active = !is_sample || (sample.samples && sample.frames);
@@ -348,6 +369,11 @@ struct Voice {
         mod_env = 1.0f;
         filt_env = 1.0f;
         use_vfilt = false;
+        use_waveguide = false;
+        wg_write = 0;
+        wg_lp = 0.f;
+        body_z1 = 0.f;
+        body_z2 = 0.f;
         vfilt_l = {};
         vfilt_r = {};
 
@@ -368,17 +394,20 @@ struct Voice {
             mod_env = 0.0f;
             phase3 = 0.0f;
         } else if (is_drum_kit) {
-            if (n == 42) {
-                envelope.configure(1.2f, 48.f, 0.04f, 45.f);
+            if (n == 42 || n == 37) {
+                envelope.configure(0.8f, 48.f, 0.02f, 42.f);
                 max_age = uint32_t(0.10f * sample_rate);
-            } else if (n == 46) {
-                envelope.configure(1.2f, 200.f, 0.15f, 210.f);
+            } else if (n == 46 || n == 39 || n == 56 || n == 64) {
+                envelope.configure(0.8f, 195.f, 0.08f, 180.f);
                 max_age = uint32_t(0.32f * sample_rate);
-            } else if (n == 49) {
-                envelope.configure(3.f, 520.f, 0.03f, 320.f);
+            } else if (n == 49 || n == 51 || n == 83) {
+                envelope.configure(1.5f, 520.f, 0.04f, 320.f);
                 max_age = uint32_t(0.80f * sample_rate);
                 phase3 = 0.f;
                 mod_env = 0.f;
+            } else if (n == 41 || n == 45 || n == 48 || n == 60 || n == 61 || n == 62) {
+                envelope.configure(0.8f, 240.f, 0.04f, 180.f);
+                max_age = uint32_t(0.45f * sample_rate);
             } else {
                 envelope.configure(1.2f, 180.f, 0.70f, 140.f);
                 max_age = uint32_t(0.65f * sample_rate);
@@ -438,6 +467,87 @@ struct Voice {
             filt_depth = 4400.f * velocity;
             filt_decay = 0.99928f;
             filt_res = 0.90f;
+        } else if (preset == 18) {
+            // Studio Grand Piano: percussive wooden hammer-felt attack + key-scaled string decay
+            float key_decay_ms = std::clamp(3800.f * std::exp2(-(float(n) - 36.f) / 22.f), 420.f, 4500.f);
+            envelope.configure(1.6f, key_decay_ms, 0.06f, 260.f);
+            max_age = uint32_t(4.6f * sample_rate);
+            use_vfilt = true;
+            filt_base = 1050.f + 16.f * float(n);
+            filt_depth = 5600.f * velocity * velocity;
+            filt_decay = 0.99968f;
+            filt_res = 0.76f;
+        } else if (preset >= 19 && preset <= 23) {
+            // Karplus-Strong / Digital Waveguide Plucked Strings:
+            //   19: Acoustic Nylon Guitar, 20: Steel-String Guitar, 21: Electric Guitar (Clean/Crunch),
+            //   22: Electric Bass (Finger/Slap), 23: Upright Acoustic Bass
+            use_waveguide = true;
+            bool is_bass_str = (preset == 22 || preset == 23);
+            float rel_ms = (preset == 21) ? 240.f : (is_bass_str ? 150.f : 220.f);
+            float dec_ms = (preset == 21) ? 2600.f : (preset == 23 ? 900.f : 1900.f);
+            envelope.configure(1.0f, dec_ms, (preset == 21 ? 0.55f : 0.18f), rel_ms);
+            max_age = uint32_t((preset == 21 ? 4.0f : 3.2f) * sample_rate);
+
+            if (preset == 19) {
+                wg_feedback = 0.9968f;
+                wg_damp = 0.34f + 0.30f * velocity;
+            } else if (preset == 20) {
+                wg_feedback = 0.9980f;
+                wg_damp = 0.58f + 0.32f * velocity;
+            } else if (preset == 21) {
+                wg_feedback = 0.9988f;
+                wg_damp = 0.62f + 0.28f * velocity;
+            } else if (preset == 22) {
+                wg_feedback = 0.9983f;
+                wg_damp = 0.42f + 0.40f * velocity;
+            } else {
+                wg_feedback = 0.9950f;
+                wg_damp = 0.24f + 0.22f * velocity;
+            }
+
+            // Seed initial waveguide buffer with pluck-position comb + pick hardness filtering (zero RT allocs).
+            float period = std::clamp(1.f / std::max(increment, 1.f / float(wg_size - 8)), 6.f, float(wg_size - 8));
+            uint32_t seed_len = std::min(wg_size, uint32_t(period) + 4u);
+            float pick_pos = (preset == 19 || preset == 23) ? 0.28f : ((preset == 20) ? 0.14f : 0.19f);
+            uint32_t comb_off = std::max(1u, uint32_t(period * pick_pos));
+            float smooth = (preset == 19) ? 0.42f : ((preset == 23) ? 0.55f : (0.18f + 0.20f * (1.f - velocity)));
+            float lp_seed = 0.f;
+
+            for (uint32_t i = 0; i < seed_len; ++i) {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                float w = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+                lp_seed = smooth * lp_seed + (1.f - smooth) * w;
+                float f_sin = std::sin(2.f * float(std::numbers::pi) * float(i) / period);
+                wg_buf_[i] = 0.72f * lp_seed + 0.28f * f_sin;
+            }
+            // Apply pick-position comb notch for authentic hollow/bridge guitar timbre.
+            for (uint32_t i = seed_len; i > comb_off; --i) {
+                wg_buf_[i - 1] -= 0.65f * wg_buf_[i - 1 - comb_off];
+            }
+            for (uint32_t i = seed_len; i < wg_size; ++i) {
+                wg_buf_[i] = 0.f;
+            }
+            wg_write = seed_len & (wg_size - 1);
+
+            if (preset == 21) {
+                // Smooth 12" guitar speaker cabinet rolloff (~4.4 kHz)
+                use_vfilt = true;
+                filt_base = 3400.f + 1600.f * velocity;
+                filt_depth = 900.f;
+                filt_decay = 0.9996f;
+                filt_res = 0.85f;
+            }
+        } else if (preset == 24) {
+            // Christmas Sleigh Bells & Celesta Chimes (Festive Easter Egg!)
+            envelope.configure(1.8f, 1150.f, 0.10f, 480.f);
+            max_age = uint32_t(2.6f * sample_rate);
+            use_vfilt = true;
+            filt_base = 2800.f;
+            filt_depth = 6200.f * velocity;
+            filt_decay = 0.99955f;
+            filt_res = 0.88f;
         } else {
             envelope.configure(3.f, 80.f, 0.55f, 120.f);
             max_age = 2 * sample_rate;
@@ -453,6 +563,10 @@ struct Voice {
 
     void off() noexcept {
         envelope.off();
+        if (use_waveguide) {
+            // Natural finger/palm string damping on note release.
+            wg_feedback = std::min(wg_feedback, 0.982f);
+        }
     }
 
     Stereo next(const Wavetables& tables, float bend_ratio) noexcept {
@@ -528,31 +642,122 @@ struct Voice {
             if (phase2 >= 1.f) phase2 -= 1.f;
             phase3 += std::min(inc * 2.0035f, 0.45f);  // airy octave shimmer
             if (phase3 >= 1.f) phase3 -= 1.f;
-        } else if (preset_id >= 12 && note == 49 && !use_vfilt) {
-            // Warm Studio Crash Cymbal: band-limited silky shimmer (no raw white-noise hiss).
+        } else if (proc_perc != 0) {
+            // Expanded Real-Time Procedural Studio Percussion & Custom Move Beats (zero heap allocs):
+            //   37: Rimshot, 39: Handclap, 41/45/48: Toms, 49: Crash, 51: Ride Bell,
+            //   56: 808 Phonk/Funk Cowbell, 60/61: Bongo/Conga, 62: Baile Funk Tamborzao,
+            //   64: Phone Chime Beat, 83: Christmas Sleigh Jingle Bells!
+            float t = float(age) / float(sample_rate);
             noise ^= noise << 13;
             noise ^= noise >> 17;
             noise ^= noise << 5;
             float w1 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
 
-            noise ^= noise << 13;
-            noise ^= noise >> 17;
-            noise ^= noise << 5;
-            float w2 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
-
-            phase3 += 0.40f * (w1 - phase3);
-            mod_env += 0.40f * (w2 - mod_env);
-
-            float metal = tables.oscillator(phase, band, true) * tables.oscillator(phase2, band, true);
-            float l_sig = phase3 * 0.36f + metal * 0.34f;
-            float r_sig = mod_env * 0.36f - metal * 0.34f;
-            float scale = env * gain * 0.24f;
-            out = {l_sig * scale, r_sig * scale};
-
-            phase += 0.072f;
-            if (phase >= 1.f) phase -= 1.f;
-            phase2 += 0.113f;
-            if (phase2 >= 1.f) phase2 -= 1.f;
+            if (proc_perc == 49 || proc_perc == 51) {
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                float w2 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+                phase3 += 0.40f * (w1 - phase3);
+                mod_env += 0.40f * (w2 - mod_env);
+                float metal = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
+                if (proc_perc == 51) {
+                    // Ride Cymbal Bell: clear tuned bell ping + silky cymbal wash
+                    float bell = tables.oscillator(phase4, 0, true) * std::exp(-14.f * t) * 0.55f;
+                    phase4 += 880.f / float(sample_rate);
+                    if (phase4 >= 1.f) phase4 -= 1.f;
+                    float scale = env * gain * 0.28f;
+                    out = {(bell + phase3 * 0.20f + metal * 0.30f) * scale, (bell + mod_env * 0.20f - metal * 0.30f) * scale};
+                } else {
+                    float scale = env * gain * 0.24f;
+                    out = {(phase3 * 0.36f + metal * 0.34f) * scale, (mod_env * 0.36f - metal * 0.34f) * scale};
+                }
+                phase += 0.072f;
+                if (phase >= 1.f) phase -= 1.f;
+                phase2 += 0.113f;
+                if (phase2 >= 1.f) phase2 -= 1.f;
+            } else if (proc_perc == 37) {
+                // Crisp Woody Side-Stick / Rim Click
+                float wood = (0.62f * tables.oscillator(phase, 0, true) + 0.38f * tables.oscillator(phase2, 0, true))
+                    * std::exp(-55.f * t);
+                float v = std::tanh(1.5f * (wood + 0.22f * w1 * std::exp(-120.f * t))) * env * gain * 0.48f;
+                out = {v, v};
+                phase += 490.f / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
+                phase2 += 1210.f / float(sample_rate);
+                if (phase2 >= 1.f) phase2 -= 1.f;
+            } else if (proc_perc == 39) {
+                // Multi-Burst Studio Handclap (0ms, 11ms, 22ms micro-flams + warm room tail)
+                float b1 = std::exp(-110.f * t);
+                float b2 = (t >= 0.011f) ? 0.85f * std::exp(-115.f * (t - 0.011f)) : 0.f;
+                float b3 = (t >= 0.022f) ? 0.72f * std::exp(-28.f * (t - 0.022f)) : 0.f;
+                body_z1 += 0.36f * (w1 - body_z1);
+                float bp = w1 - body_z1;
+                float v = std::tanh(1.6f * bp * (b1 + b2 + b3)) * env * gain * 0.44f;
+                out = {v, v * 0.92f};
+            } else if (proc_perc == 41 || proc_perc == 45 || proc_perc == 48) {
+                // Studio Low / Mid / High Toms
+                float base_hz = (proc_perc == 41) ? 88.f : ((proc_perc == 45) ? 128.f : 176.f);
+                float hz = base_hz * (1.f + 0.65f * std::exp(-34.f * t));
+                float head = tables.oscillator(phase, 0, true) * std::exp(-11.f * t);
+                float stick = w1 * std::exp(-160.f * t) * 0.22f;
+                float pan_bias = (proc_perc == 48) ? -0.25f : ((proc_perc == 41) ? 0.25f : 0.f);
+                float v = std::tanh(1.35f * (head + stick)) * env * gain * 0.50f;
+                out = {v * (1.f - pan_bias * 0.4f), v * (1.f + pan_bias * 0.4f)};
+                phase += hz / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
+            } else if (proc_perc == 56) {
+                // Classic 808 Phonk / Baile Funk Tuned Cowbell (540 Hz + 800 Hz metallic saturation!)
+                float sq1 = (phase < 0.5f) ? 1.f : -1.f;
+                float sq2 = (phase2 < 0.5f) ? 1.f : -1.f;
+                body_z1 += 0.16f * ((sq1 + sq2) * 0.5f - body_z1);
+                float ring = ((sq1 + sq2) * 0.5f - body_z1) * (0.35f + 0.65f * std::exp(-24.f * t));
+                float v = std::tanh(1.8f * ring) * env * gain * 0.42f;
+                out = {v, v};
+                phase += 540.f / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
+                phase2 += 800.f / float(sample_rate);
+                if (phase2 >= 1.f) phase2 -= 1.f;
+            } else if (proc_perc == 60 || proc_perc == 61 || proc_perc == 62) {
+                // 60: High Bongo, 61: Low Conga, 62: Heavy Baile Funk Tamborzao Hip-Drop Boom!
+                float f_base = (proc_perc == 60) ? 345.f : ((proc_perc == 61) ? 205.f : 66.f);
+                float sweep = (proc_perc == 62) ? (95.f * std::exp(-42.f * t)) : (45.f * std::exp(-55.f * t));
+                float skin = w1 * std::exp(-140.f * t) * (proc_perc == 62 ? 0.35f : 0.25f);
+                float body = tables.oscillator(phase, 0, true) * std::exp((proc_perc == 62 ? -13.f : -19.f) * t);
+                float drive = (proc_perc == 62) ? 1.85f : 1.30f;
+                float v = std::tanh(drive * (body + skin)) * env * gain * (proc_perc == 62 ? 0.58f : 0.46f);
+                out = {v, v};
+                phase += (f_base + sweep) / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
+            } else if (proc_perc == 64) {
+                // Crisp Phone / Glassy Digital Two-Tone Chime Beat (C6 -> G6 rhythmic double-ping!)
+                float f_chime = (t < 0.042f) ? 1046.5f : 1567.98f;
+                float local_t = (t < 0.042f) ? t : (t - 0.042f);
+                float ping = (tables.oscillator(phase, 0, true) + 0.35f * tables.oscillator(phase2, 0, true))
+                    * std::exp(-26.f * local_t);
+                float v = ping * env * gain * 0.38f;
+                out = {v * 1.05f, v * 0.95f};
+                phase += f_chime / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
+                phase2 += (f_chime * 2.0f) / float(sample_rate);
+                if (phase2 >= 1.f) phase2 -= 1.f;
+            } else if (proc_perc == 83) {
+                // Christmas Sleigh Jingle Bells ("ching-a-ling" double-shake metallic cluster!)
+                float shake = std::exp(-34.f * t) + ((t >= 0.055f) ? 0.68f * std::exp(-26.f * (t - 0.055f)) : 0.f);
+                float b1 = tables.oscillator(phase, 0, true);
+                float b2 = tables.oscillator(phase2, 0, true);
+                float b3 = tables.oscillator(phase4, 0, true);
+                body_z1 += 0.55f * (w1 - body_z1);
+                float air = w1 - body_z1;
+                float jingle = (0.34f * b1 + 0.30f * b2 + 0.26f * b3 + 0.32f * air) * shake * env * gain * 0.34f;
+                out = {jingle, -jingle * 0.85f};
+                phase += 2960.f / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
+                phase2 += 3951.f / float(sample_rate);
+                if (phase2 >= 1.f) phase2 -= 1.f;
+                phase4 += 5274.f / float(sample_rate);
+                if (phase4 >= 1.f) phase4 -= 1.f;
+            }
         } else if (preset_id == 8) {
             // Warm Analog Unison Pad: lush stereo detuned saw/tri blend with gentle blooming filter.
             float inc = std::min(increment * bend_ratio, 0.45f);
@@ -677,6 +882,123 @@ struct Voice {
             phase2 += std::min(inc * 2.0f, 0.45f);
             if (phase2 >= 1.f) phase2 -= 1.f;
             phase3 += std::min(inc * 3.98f, 0.45f);
+            if (phase3 >= 1.f) phase3 -= 1.f;
+        } else if (preset_id == 18) {
+            // Studio Grand Piano: percussive wooden hammer-felt knock + 3-string stretched unison partials!
+            float inc = std::min(increment * bend_ratio, 0.45f);
+            float t = float(age) / float(sample_rate);
+            mod_env *= 0.99945f;
+            filt_env *= filt_decay;
+
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            float w = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+            body_z1 += 0.24f * (w - body_z1);
+            float hammer = body_z1 * std::exp(-165.f * t) * (0.20f + 0.45f * gain * gain);
+
+            // Slightly stretched upper partials mimic real steel piano wire stiffness (inharmonicity).
+            unsigned b2 = tables.band_for(std::min(inc * 2.0f, 0.45f));
+            unsigned b3 = tables.band_for(std::min(inc * 3.0f, 0.45f));
+            float p1_a = tables.oscillator(phase, band, true);
+            float p1_b = tables.oscillator(phase2, band, true);
+            float p2 = tables.oscillator(phase3, b2, true) * (0.42f * mod_env + 0.10f);
+            float p3 = tables.oscillator(phase4, b3, true) * (0.22f * mod_env * mod_env);
+
+            float l_str = 0.56f * p1_a + 0.34f * p1_b + p2 + p3 + hammer;
+            float r_str = 0.34f * p1_a + 0.56f * p1_b + p2 * 0.92f - p3 * 0.65f + hammer;
+            float scale = env * gain * 0.32f;
+            out = {l_str * scale, r_str * scale};
+
+            phase += inc;
+            if (phase >= 1.f) phase -= 1.f;
+            phase2 += std::min(inc * 1.0009f, 0.45f);  // +1.5 cents stereo piano unison wire
+            if (phase2 >= 1.f) phase2 -= 1.f;
+            phase3 += std::min(inc * 2.0012f, 0.45f);  // stretched 2nd harmonic
+            if (phase3 >= 1.f) phase3 -= 1.f;
+            phase4 += std::min(inc * 3.0042f, 0.45f);  // stretched 3rd harmonic
+            if (phase4 >= 1.f) phase4 -= 1.f;
+        } else if (use_waveguide) {
+            // Karplus-Strong / Extended Waveguide Plucked Strings (Presets 19..23):
+            //   19: Nylon Guitar, 20: Steel Guitar, 21: Electric Guitar, 22: Electric/Slap Bass, 23: Upright Bass
+            float inc = std::max(increment * bend_ratio, 1.f / float(wg_size - 8));
+            float period = std::clamp(1.f / inc, 4.f, float(wg_size - 8));
+            float read_pos = float(wg_write) + float(wg_size) - period;
+            uint32_t i0 = uint32_t(read_pos) & (wg_size - 1);
+            uint32_t i1 = (i0 + 1u) & (wg_size - 1);
+            float frac = read_pos - std::floor(read_pos);
+            float delayed = wg_buf_[i0] + (wg_buf_[i1] - wg_buf_[i0]) * frac;
+
+            // Brightness-controlled 1-pole string loop damping (gentle finger = warm, fast snap = crisp).
+            wg_lp = wg_damp * delayed + (1.f - wg_damp) * wg_lp;
+            wg_buf_[wg_write] = std::clamp(wg_lp * wg_feedback, -2.0f, 2.0f);
+            wg_write = (wg_write + 1u) & (wg_size - 1);
+
+            // Acoustic wood body / pickup resonance sculpting per instrument.
+            body_z1 += (preset_id == 19 ? 0.032f : 0.048f) * (delayed - body_z1);
+            float sig = delayed + (preset_id == 19 || preset_id == 23 ? 0.45f : 0.25f) * body_z1;
+
+            if (preset_id == 21) {
+                // Electric Guitar: velocity-responsive warm tube overdrive + subtle stereo double-track!
+                filt_env *= filt_decay;
+                float drive = 1.25f + 2.85f * gain;
+                float sat = std::tanh(drive * sig);
+                uint32_t tap_r = (i0 + 19u) & (wg_size - 1);
+                float sat_r = std::tanh(drive * (wg_buf_[tap_r] + 0.25f * body_z1));
+                float scale = env * gain * 0.28f;
+                out = {sat * scale, sat_r * scale};
+            } else if (preset_id == 22 || preset_id == 23) {
+                // Electric Fingered/Slap Bass (22) & Upright Acoustic Bass (23): tight sub-fundamental + slap pop!
+                float sub = tables.oscillator(phase, band, true) * (preset_id == 23 ? 0.48f : 0.40f);
+                float slap_pop = 0.f;
+                if (preset_id == 22 && gain >= 0.76f) {
+                    float t = float(age) / float(sample_rate);
+                    slap_pop = tables.oscillator(phase2, 0, true) * std::exp(-130.f * t) * 0.35f;
+                    phase2 += 1720.f / float(sample_rate);
+                    if (phase2 >= 1.f) phase2 -= 1.f;
+                }
+                float v = std::tanh(1.45f * (sig * 0.75f + sub + slap_pop)) * env * gain * 0.36f;
+                out = {v, v};
+                phase += std::min(inc, 0.45f);
+                if (phase >= 1.f) phase -= 1.f;
+            } else {
+                // Acoustic Nylon (19) & Steel-String (20) Guitars: natural stereo soundhole/body image!
+                uint32_t tap_r = (i0 + 11u) & (wg_size - 1);
+                float r_str = wg_buf_[tap_r] + 0.35f * body_z1;
+                float scale = env * gain * 0.35f;
+                out = {sig * scale, r_str * scale};
+            }
+        } else if (preset_id == 24) {
+            // Christmas Sleigh Bells & Celesta Chimes: sparkling bell harmonics + festive sleigh shimmer!
+            float inc = std::min(increment * bend_ratio, 0.45f);
+            float t = float(age) / float(sample_rate);
+            mod_env *= 0.99935f;
+            filt_env *= filt_decay;
+
+            unsigned b4 = tables.band_for(std::min(inc * 4.0f, 0.45f));
+            float fundamental = tables.oscillator(phase, band, true);
+            float octave = tables.oscillator(phase2, band, true) * 0.35f;
+            float bell_tine = tables.oscillator(phase3, b4, true) * (0.52f * mod_env * mod_env);
+
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            float w = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+            body_z1 += 0.52f * (w - body_z1);
+            float jingle_mod = 0.5f + 0.5f * std::sin(2.f * float(std::numbers::pi) * 18.f * t);
+            float sleigh_air = (w - body_z1) * std::exp(-7.5f * t) * jingle_mod * 0.18f;
+
+            float scale = env * gain * 0.30f;
+            out = {
+                (fundamental + octave + bell_tine + sleigh_air) * scale,
+                (fundamental + octave * 0.85f - bell_tine * 0.70f - sleigh_air * 0.80f) * scale,
+            };
+
+            phase += inc;
+            if (phase >= 1.f) phase -= 1.f;
+            phase2 += std::min(inc * 2.001f, 0.45f);
+            if (phase2 >= 1.f) phase2 -= 1.f;
+            phase3 += std::min(inc * 4.008f, 0.45f);
             if (phase3 >= 1.f) phase3 -= 1.f;
         } else {
             float value = tables.oscillator(phase, band, is_sine) * env * gain * 0.18f;
