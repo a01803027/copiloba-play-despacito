@@ -3,9 +3,17 @@ gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
 import os
+import signal
+import sys
 
 # Carpeta donde guardaras tus PNG (misma carpeta del script)
 ASSETS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(ASSETS_DIR)
+for _p in (REPO_ROOT, ASSETS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+from backend import CvDawGtkBackend, parse_ui_args
 
 # Cambia a False si tampoco quieres que se repitan instrumentos entre extremidades
 PERMITIR_REPETIR_EN_EXTREMIDADES = True
@@ -154,9 +162,14 @@ CSS_STYLE = b"""
 
 
 class CopilobaInterfazGtk(Gtk.Window):
-    def __init__(self):
+    def __init__(self, args=None):
         super().__init__(title="Copiloba Play Despacito")
         self.set_decorated(False)
+        self._cerrado = False
+        self.backend = CvDawGtkBackend(
+            args if args is not None else parse_ui_args([]),
+            on_personas_changed=self.actualizar_personas_detectadas,
+        )
 
         # Resolucion base 16:9 (1280x720)
         screen = Gdk.Screen.get_default()
@@ -219,6 +232,7 @@ class CopilobaInterfazGtk(Gtk.Window):
         }
         self.extremidades_botones_ui = {}
 
+        self.backend.start()
         self.mostrar_pantalla_inicio()
         self.show_all()
         self.maximize()
@@ -226,6 +240,17 @@ class CopilobaInterfazGtk(Gtk.Window):
     # ==========================================
     # CONEXION CON EL BACKEND / MODELO DE VISION
     # ==========================================
+    def cerrar_backend(self):
+        if self._cerrado:
+            return
+        self._cerrado = True
+        if self.backend is not None:
+            self.backend.stop()
+
+    def cerrar_aplicacion(self, *_args):
+        self.cerrar_backend()
+        Gtk.main_quit()
+
     def actualizar_personas_detectadas(self, cantidad):
         """
         El modelo de vision puede llamar a esta funcion desde cualquier hilo
@@ -241,15 +266,21 @@ class CopilobaInterfazGtk(Gtk.Window):
         for p in range(nueva_cantidad + 1, 5):
             self.fiesta_selecciones[p] = None
         if self.pantalla_actual == "fiesta":
-            self.mostrar_pantalla_fiesta()
+            self.mostrar_pantalla_fiesta(notificar_backend=True)
         return False
+
+    def _enviar_estado_fiesta(self):
+        activos = {p: self.fiesta_selecciones[p] for p in range(1, self.num_personas_fiesta + 1)}
+        self.enviar_comando("fiesta", activos)
 
     def enviar_comando(self, tipo, payload):
         """
         Punto unico para conectar los comandos de audio/vision de tu equipo.
         tipo: 'modo_baile', 'modo_instrumento', 'fiesta', 'extremidades', 'detener'
         """
-        print(f"[COMANDO -> BACKEND] {tipo}: {payload}")
+        print(f"[COMANDO -> BACKEND] {tipo}: {payload}", flush=True)
+        if self.backend is not None:
+            self.backend.send_command(tipo, payload)
 
     # --- MOTOR DE ESCALADO ---
     def sx(self, ancho):
@@ -260,11 +291,14 @@ class CopilobaInterfazGtk(Gtk.Window):
 
     def on_key_press(self, widget, event):
         if event.keyval == Gdk.KEY_Escape:
-            Gtk.main_quit()
+            self.cerrar_aplicacion()
         elif self.pantalla_actual == "fiesta":
             teclas = {Gdk.KEY_1: 1, Gdk.KEY_2: 2, Gdk.KEY_3: 3, Gdk.KEY_4: 4}
             if event.keyval in teclas:
-                self.actualizar_personas_detectadas(teclas[event.keyval])
+                n = teclas[event.keyval]
+                if self.backend is not None:
+                    self.backend.notify_manual_personas(n)
+                self.actualizar_personas_detectadas(n)
 
     # ==========================================
     # 1. PANTALLA INICIO: ¿QUE QUIERES CREAR?
@@ -444,10 +478,12 @@ class CopilobaInterfazGtk(Gtk.Window):
     # ==========================================
     # 5. FIESTA: ¿QUIEN QUIERE FIESTA? (BOTONES CON PNG + SIN REPETIDOS)
     # ==========================================
-    def mostrar_pantalla_fiesta(self):
+    def mostrar_pantalla_fiesta(self, notificar_backend=True):
         self.limpiar_contenido_actual()
         self.pantalla_actual = "fiesta"
         self.fiesta_botones_ui = {}
+        if notificar_backend:
+            self._enviar_estado_fiesta()
 
         self.current_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.main_box.pack_start(self.current_content, True, True, 0)
@@ -532,8 +568,7 @@ class CopilobaInterfazGtk(Gtk.Window):
             self.fiesta_selecciones[persona_idx] = opcion
 
         self.refrescar_estados_fiesta()
-        activos = {p: self.fiesta_selecciones[p] for p in range(1, self.num_personas_fiesta + 1)}
-        self.enviar_comando("fiesta", activos)
+        self._enviar_estado_fiesta()
 
     def refrescar_estados_fiesta(self):
         dueno_de = {}
@@ -565,6 +600,7 @@ class CopilobaInterfazGtk(Gtk.Window):
         self.limpiar_contenido_actual()
         self.pantalla_actual = "extremidades"
         self.extremidades_botones_ui = {}
+        self.enviar_comando("extremidades", dict(self.extremidades_selecciones))
 
         self.current_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.main_box.pack_start(self.current_content, True, True, 0)
@@ -838,6 +874,14 @@ class CopilobaInterfazGtk(Gtk.Window):
 
 
 if __name__ == "__main__":
-    win = CopilobaInterfazGtk()
-    win.connect("destroy", Gtk.main_quit)
-    Gtk.main()
+    cli_args = parse_ui_args()
+    win = CopilobaInterfazGtk(args=cli_args)
+    win.connect("destroy", win.cerrar_aplicacion)
+    if hasattr(GLib, "unix_signal_add"):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, lambda: (win.cerrar_aplicacion(), False)[1])
+    try:
+        Gtk.main()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        win.cerrar_backend()
