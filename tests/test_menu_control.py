@@ -30,7 +30,7 @@ class MenuControlTests(unittest.TestCase):
 
     def test_switch_and_mute(self):
         self.apply('modo_baile', 'disco')
-        self.assertEqual(self.composer.genre_key, 'synthwave')
+        self.assertEqual(self.composer.genre_key, 'disco')
         self.apply('extremidades', dict(brazo_der='ELECTRICA', brazo_izq='MARIMBA',
                                        pierna_der='BATERIA', pierna_izq=None))
         self.assertEqual(self.composer.limbs_mode.limb_keys,
@@ -135,3 +135,47 @@ class MenuControlTests(unittest.TestCase):
         self.apply('extremidades', dict(payload, pierna_izq='SYNTHE'))
         self.assertTrue(any(e.kind == 1 and e.limb == 1
                             for e in self.composer.update(features, 60000, 1.25, pose=hit)))
+
+    def test_multidirectional_strokes_survive_brief_blur(self):
+        from composer.modes.limb_mapper import ArmStroke
+        for dx, dy in [(1, 0), (-1, 0), (0, -1), (0, 1)]:
+            stroke = ArmStroke()
+            self.assertIsNone(stroke.update((0, 0), 0))
+            self.assertIsNone(stroke.update((.07*dx, .07*dy), .033))
+            self.assertIsNone(stroke.update(None, .066))
+            self.assertIsNotNone(stroke.update((.15*dx, .15*dy), .10))
+            self.assertIsNone(stroke.update((.18*dx, .18*dy), .133))
+            self.assertIsNone(stroke.update((.55*dx, .55*dy), .40))
+
+    def test_light_steps_do_not_require_peak_speed_at_peak_lift(self):
+        from dataclasses import replace
+        from composer.features import Features
+        from composer.modes.air_instruments import AirPose, demo_landmarks
+        self.apply('extremidades', dict(brazo_der=None, brazo_izq=None,
+                                       pierna_der='BATERIA', pierna_izq=None))
+        pose = AirPose.from_landmarks(demo_landmarks(0), 0, 1)
+        hits = []
+        for i, (height, speed) in enumerate([(0,0),(.09,.6),(.15,0),(.18,0),(.05,0),(.14,.1)]):
+            f = Features(legs_visible=True, right_leg_lift=height, right_leg_speed=speed)
+            events = self.composer.update(f, 1600*i, i/30, pose=replace(pose, timestamp=i/30))
+            hits.extend(i for e in events if e.kind == 0 and e.limb == 3)
+        self.assertEqual(hits, [2,5])
+
+    def test_each_dance_card_plays_its_light_footwork_pattern(self):
+        from composer.features import Features
+        for genre in ('rock', 'disco', 'techno', 'afrobeat', 'lofi'):
+            self.apply('modo_baile', genre)
+            self.assertEqual(self.composer.genre_key, genre)
+            c = self.composer
+            c.band.tick = 0
+            c.band.tempo_lock = True
+            f = Features(legs_visible=True, leg_energy=.23, energy=.18)
+            kicks = []
+            hats = []
+            for slot in range(16):
+                frame = int(slot * 48000 * 15 / c.bpm)
+                evs = c.update(f, frame, slot*15/c.bpm, lookahead=640)
+                kicks.extend(slot for e in evs if (e.limb,e.kind,e.note) == (3,0,36))
+                hats.extend(slot for e in evs if (e.limb,e.kind,e.note) == (3,0,42))
+            self.assertEqual(tuple(kicks), c.band.profile.drums.kick_groove, genre)
+            self.assertEqual(tuple(hats), c.band.profile.drums.hat_groove, genre)

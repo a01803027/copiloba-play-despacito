@@ -1,0 +1,94 @@
+{
+  "key": "disco",
+  "label": "Disco",
+  "order": 10,
+  "base_midi": 55,
+  "scale": [0, 2, 4, 5, 7, 9, 11],
+  "bpm_default": 120,
+  "bpm_min": 116,
+  "bpm_max": 124,
+  "swing": 0.02,
+  "presets": [21, 9, 22, 15],
+  "strum_ms": 4,
+  "progression": [
+    {
+      "degree": 0,
+      "name": "G6",
+      "voicing": [0, 2, 4, 5]
+    },
+    {
+      "degree": 2,
+      "name": "Bm7",
+      "voicing": [0, 2, 4, 6]
+    },
+    {
+      "degree": 1,
+      "name": "Am7",
+      "voicing": [0, 2, 4, 6]
+    },
+    {
+      "degree": 4,
+      "name": "D7",
+      "voicing": [0, 2, 4, 6]
+    }
+  ],
+  "bright_chord": {
+    "degree": 2,
+    "name": "Bm7",
+    "voicing": [0, 2, 4, 6]
+  },
+  "tension_chord": {
+    "degree": 4,
+    "name": "D7",
+    "voicing": [0, 2, 4, 6]
+  },
+  "comping_steps": [2, 6, 10, 14],
+  "chord_duration_s": 0.22,
+  "motifs": {
+    "a": [
+      [2, 2, 2],
+      [6, 4, 1],
+      [9, 5, 2],
+      [14, 7, 2]
+    ],
+    "b": [
+      [2, 7, 1],
+      [5, 5, 2],
+      [10, 4, 2],
+      [14, 2, 1]
+    ]
+  },
+  "bass_pattern": [
+    [0, 0, 2],
+    [3, 7, 1],
+    [4, 4, 2],
+    [7, 7, 1],
+    [8, 0, 2],
+    [11, 7, 1],
+    [12, 4, 2],
+    [15, 5, 1]
+  ],
+  "drums": {
+    "kick_groove": [0, 4, 8, 12],
+    "kick_full": [0, 4, 8, 12],
+    "snare": [4, 12],
+    "hat_groove": [2, 6, 10, 14],
+    "hat_full": [0, 2, 4, 6, 8, 10, 12, 14],
+    "open_hat": [2, 6, 10, 14],
+    "ghost_snare": [7],
+    "fill_bar4": [
+      [12, 38],
+      [13, 45],
+      [15, 49]
+    ]
+  },
+  "fx": {
+    "cutoff_pad": [3400, 11500],
+    "cutoff_lead": [2800, 11000],
+    "reverb_pad": [0.12, 0.31],
+    "reverb_lead": [0.16, 0.34],
+    "delay_send": 0.14,
+    "resonance": 0.88,
+    "sidechain": 0.27
+  }
+}

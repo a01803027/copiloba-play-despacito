@@ -362,20 +362,7 @@ class PerformanceController:
             return events
 
         if self.play_mode == 'band':
-            raw_band_evs = self.band.update(features, frame, seconds, lookahead=lookahead)
-
-            # Gate idle automatic drum-sequencer spam ("beat, beat, beat") when standing still without groove intent!
-            intent = self.core_conductor.rhythm_intent(features)
-            has_explicit_move = bool(features.moves) or features.shoulder_drop
-            cg_active = getattr(self.band, 'custom_groove_active', False)
-            if intent < 0.22 and not has_explicit_move and not cg_active and self.band.section != 'BUILDUP':
-                # Strip automatic limb-3 drum sequencer hits while keeping lush chords, melodies & bass alive!
-                raw_band_evs = [e for e in raw_band_evs if not (e.limb == 3 and e.kind == 0)]
-            elif intent < 0.44 and not has_explicit_move and not cg_active and self.band.section not in ('BUILDUP', 'DROP'):
-                # Gentle sway: strip busy closed hi-hats (42), keeping only clean pocket kicks/rims/maracas.
-                raw_band_evs = [e for e in raw_band_evs if not (e.limb == 3 and e.kind == 0 and e.note == 42)]
-
-            events.extend(raw_band_evs)
+            events.extend(self.band.update(features, frame, seconds, lookahead=lookahead))
             chord_spec = self.core_conductor.active_chord_from_torso(self.band.profile, features, self.band.current_chord)
             drum_limb: int | None = 3
             bass_limb: int | None = 2

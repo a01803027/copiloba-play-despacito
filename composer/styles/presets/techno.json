@@ -1,0 +1,90 @@
+{
+  "key": "techno",
+  "label": "Techno",
+  "order": 9,
+  "base_midi": 53,
+  "scale": [0, 1, 3, 5, 7, 8, 10],
+  "bpm_default": 132,
+  "bpm_min": 128,
+  "bpm_max": 134,
+  "swing": 0,
+  "presets": [10, 10, 11, 12],
+  "strum_ms": 1,
+  "progression": [
+    {
+      "degree": 0,
+      "name": "F5",
+      "voicing": [0, 4, 7]
+    },
+    {
+      "degree": 0,
+      "name": "F octaves",
+      "voicing": [0, 7]
+    },
+    {
+      "degree": 1,
+      "name": "Gb5",
+      "voicing": [0, 4, 7]
+    },
+    {
+      "degree": 0,
+      "name": "F5",
+      "voicing": [0, 4, 7]
+    }
+  ],
+  "bright_chord": {
+    "degree": 0,
+    "name": "F octaves",
+    "voicing": [0, 7]
+  },
+  "tension_chord": {
+    "degree": 0,
+    "name": "F5",
+    "voicing": [0, 4, 7]
+  },
+  "comping_steps": [2, 6, 11, 14],
+  "chord_duration_s": 0.18,
+  "motifs": {
+    "a": [
+      [2, 0, 1],
+      [6, 0, 1],
+      [10, 1, 1],
+      [14, 0, 1]
+    ],
+    "b": [
+      [2, 7, 1],
+      [6, 0, 1],
+      [11, 1, 1],
+      [14, 0, 1]
+    ]
+  },
+  "bass_pattern": [
+    [2, 0, 1],
+    [6, 0, 1],
+    [10, 0, 1],
+    [14, 0, 1]
+  ],
+  "drums": {
+    "kick_groove": [0, 4, 8, 12],
+    "kick_full": [0, 4, 8, 12],
+    "snare": [4, 12],
+    "hat_groove": [2, 6, 10, 14],
+    "hat_full": [0, 2, 4, 6, 8, 10, 12, 14],
+    "open_hat": [6, 14],
+    "ghost_snare": [15],
+    "fill_bar4": [
+      [12, 38],
+      [14, 38],
+      [15, 38]
+    ]
+  },
+  "fx": {
+    "cutoff_pad": [1200, 6700],
+    "cutoff_lead": [1900, 8900],
+    "reverb_pad": [0.05, 0.18],
+    "reverb_lead": [0.07, 0.25],
+    "delay_send": 0.23,
+    "resonance": 1.35,
+    "sidechain": 0.55
+  }
+}

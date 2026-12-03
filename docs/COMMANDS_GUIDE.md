@@ -1,13 +1,73 @@
-# CV-DAW — Complete Commands & Modes Reference Guide
+# CV-DAW — Complete Commands & Modes Reference Guide (macOS & STM32MP257F-DK)
 
-All commands below assume you run from the project root (`~/DJ`).
-- On **macOS**, either run `source .venv-mac/bin/activate` once per terminal (and replace `.venv-mac/bin/python` with `python`), or copy-paste the `.venv-mac/bin/python ...` commands directly.
-- On **STM32MP257F-DK**, replace `.venv-mac/bin/python` with `python3` (see [Section 8](#8-stm32mp257f-dk-embedded-board-commands)).
+All commands below assume you run from the repository root (`~/workspace/copiloba-play-despacito` on macOS, or `~/cv-daw` on the **STM32MP257F-DK**).
+- On **macOS**, use `.venv-mac/bin/python` (or run `source .venv-mac/bin/activate` once per terminal).
+- On **STM32MP257F-DK**, use `python3` (see [Section 1](#1-full-system-with-gtk3-interface-interfazpy--macos--stm32mp257f-dk) and [Section 8](#8-stm32mp257f-dk-embedded-board-commands)).
 
 ---
 
-## 1. Quick-Start Cheat Sheet (Most Used Commands)
+## 1. Full System With GTK3 Interface (`interfaz.py` — macOS & STM32MP257F-DK)
 
+[interfaz/interfaz.py](../interfaz/interfaz.py) launches the full-screen interactive UI (**Baile**, **Fiesta**, **Instrumento**, **Extremidades**) backed by a single persistent headless `composer.app --no-window --ui-ipc --launch-engine` process (instant mode switching, zero camera preview overhead, NPU sleeps automatically on menu screens). Press **`Esc`** to quit cleanly.
+
+### 1.1 STM32MP257F-DK (Board — Recommended Launcher)
+Uses Core 0 (`taskset -c 0`) for GTK3 + YOLOv8n-Pose NPU + raw `YUY2` `/dev/video7` capture, Core 1 (`SCHED_FIFO 90`) for the C++20 ALSA engine, and `Playera_LED_ESP32` over BLE:
+
+```bash
+# 1. Default full system on HDMI screen speaker + BLE LED strip (Playera_LED_ESP32):
+./scripts/run_stm32_ui.sh
+
+# 2. Same setup WITHOUT the BLE LED strip:
+./scripts/run_stm32_ui.sh --wearable off
+
+# 3. Same setup using a Bluetooth A2DP speaker instead of HDMI:
+./scripts/run_stm32_ui.sh --alsa-device default --period-frames 256 --alsa-periods 4
+
+# 4. Ultra-low-latency HDMI wired audio (128-frame ALSA period):
+./scripts/run_stm32_ui.sh --alsa-device plughw:0,0 --period-frames 128 --alsa-periods 3
+
+# 5. If HDMI audio is routed through PipeWire (check `wpctl status`), raise volume & use `default`:
+PIPEWIRE_RUNTIME_DIR=/run/user/0 wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.85
+./scripts/run_stm32_ui.sh --alsa-device default --period-frames 128 --alsa-periods 3
+
+# 6. Test the full UI + audio without a camera plugged in (synthetic motion):
+python3 interfaz/interfaz.py --mode mock --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3
+```
+
+### 1.2 macOS (Apple Silicon / Dev Laptop)
+One-time GTK3 prerequisite on macOS (if `import gi` fails inside `.venv-mac`):
+```bash
+brew install gtk+3 pygobject3
+.venv-mac/bin/pip install PyGObject
+```
+
+Launch the full GTK3 interface + MediaPipe Pose + CoreAudio DSP on macOS:
+```bash
+# 1. Full interactive UI with built-in webcam + CoreAudio:
+.venv-mac/bin/python interfaz/interfaz.py
+
+# 2. Full UI + synced BLE LED strip (Playera_LED_ESP32):
+.venv-mac/bin/python interfaz/interfaz.py --wearable ble
+
+# 3. Full UI using a specific OpenCV camera index (e.g. external USB webcam):
+.venv-mac/bin/python interfaz/interfaz.py --camera 1
+
+# 4. Full UI in synthetic mock mode (test menus & audio without webcam):
+.venv-mac/bin/python interfaz/interfaz.py --mode mock
+
+# 5. Full UI with custom dance moves enabled for Baile mode:
+.venv-mac/bin/python interfaz/interfaz.py --dtw-dir datasets/moves
+```
+
+*(Note: Any extra arguments passed to `interfaz/interfaz.py` are forwarded straight to the persistent `composer.app` backend!)*
+
+---
+
+## 2. Direct CLI Modes & Musical Styles (`composer.app`)
+
+Use these when you want the OpenCV camera/HUD preview window (macOS or STM32 with screen) or want to test a single mode directly from the terminal.
+
+### Quick-Start Cheat Sheet (macOS)
 ```bash
 # Default Live Full-Body Band (Lo-Fi):
 .venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine
@@ -16,24 +76,24 @@ All commands below assume you run from the project root (`~/DJ`).
 .venv-mac/bin/python -m composer.app --mode camera --style unplugged --launch-engine
 
 # Mode A — 4-Limb Band (Assign an instrument to each arm & leg):
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,rhodes,drums --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,marimba,drums --launch-engine
 
 # Mode B — Physical 6-String Air Guitar:
 .venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument guitar --style unplugged --launch-engine
+
+# Song Remix Mode (Built-in 4-stem demo pack):
+.venv-mac/bin/python -m composer.remix_prep --demo songs/sunset_groove
+.venv-mac/bin/python -m composer.app --mode camera --song songs/sunset_groove --launch-engine
 
 # Record a 30-Second Live Diagnostic Session (WAV + JSONL + Markdown Report):
 .venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --diagnose 30
 ```
 
----
-
-## 2. Play Modes, Musical Styles & Instruments (`composer.app`)
-
 ### 2.1 Mode D — Full-Body Band Conductor (`--play-mode band` — Default)
 Your whole body conducts an interactive band (legs/hips drive rhythm & bass; arms/torso/shoulders/head sculpt chords, melodies, harmonies & studio FX).
 
 ```bash
-# Choose any of the five available styles:
+# Choose any of the five available styles (macOS):
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style lofi --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style latin --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style synthwave --launch-engine
@@ -48,19 +108,19 @@ Your whole body conducts an interactive band (legs/hips drive rhythm & bass; arm
 ### 2.2 Mode A — 4-Limb Instrument Mapper (`--play-mode limbs`)
 Assigns independent instruments to **`Left Arm, Right Arm, Left Leg, Right Leg`** with automatic harmonic scale locking and duet voicings.
 
-**Available Instrument IDs for `--limb-presets nylon_guitar,electric_guitar,rhodes,drums`:**
-`nylon_guitar` · `electric_guitar` · `rhodes` · `synth` · `drums`
+**Available Instrument IDs for `--limb-presets L_ARM,R_ARM,L_LEG,R_LEG`:**
+`nylon_guitar` · `electric_guitar` · `rhodes` · `marimba` · `synth` · `drums`
 
 Rigs are `guitars`, `keys`, `acoustic` and `full_drum_perc`.
 
 ```bash
-# Launch with a named 4-limb rig:
+# Launch with a named 4-limb rig (macOS):
 .venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets guitars --style unplugged --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets keys --style unplugged --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets acoustic --style latin --launch-engine
 
 # Launch with your own custom 4-limb combination (Left Arm, Right Arm, Left Leg, Right Leg):
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,rhodes,drums --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,marimba,drums --launch-engine
 ```
 
 ### 2.3 Mode B — Hero "Air Instrument" Mode (`--play-mode air`)
@@ -75,6 +135,24 @@ Turns your entire body into one physical instrument (`guitar`, `piano`, or `drum
 
 # Spatial Air Drum Kit (three heights per arm and two foot pedals):
 .venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument drums --launch-engine
+```
+
+### 2.4 Mode E — Multi-Person Ensemble / Fiesta (`--play-mode ensemble`)
+Supports 1–4 people simultaneously (`congas`, `guitar`, `piano`, `drums` without duplicate instruments). Works with MediaPipe multipose on macOS and YOLOv8n-Pose (`max_poses=4`) on STM32MP257F-DK!
+
+```bash
+# macOS (1-4 people):
+.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-players 4 --launch-engine
+
+# Custom slot assignments:
+.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-instruments guitar,drums,congas,piano --launch-engine
+```
+
+### 2.5 Song Playback & Body DJ Remixing (`--song`)
+```bash
+# Generate the built-in 4-stem demo pack (or pass any .wav/.mp3 directly to --song):
+.venv-mac/bin/python -m composer.remix_prep --demo songs/sunset_groove
+.venv-mac/bin/python -m composer.app --mode camera --play-mode remix --song songs/sunset_groove --launch-engine
 ```
 
 
@@ -173,36 +251,85 @@ Trains the 1D-TCN on `datasets/moves/<label>/*.npz` and exports a `< 100 KB` pur
 
 ---
 
-## 7. Wearable ESP32 WS2812B LED Shirt Commands (`composer.wearable`)
+## 7. Wearable ESP32 WS2812B LED Strip Commands (`composer.wearable`)
 
-Works over **BLE Low Energy (`CV-DAW-SHIRT`)** or **USB Serial (`115200` baud)**. *(Safety reminder: disconnect the 5V power bank wire before plugging ESP32 into PC USB.)*
+Works over **BLE Low Energy (`Playera_LED_ESP32`, MAC `38:18:2B:8A:F6:AA`, NUS RX `6e400002-b5a3-f393-e0a9-e50e24dcca9e`)** or **USB Serial (`115200` baud)**. Defaults to `--wearable-protocol lr` (`L0..24`/`R0..24`/`OFF`) and `--wearable-mode music` (full-strip beat & audio-reactive pulse). *(Safety reminder: disconnect the 5V power bank wire before plugging ESP32 into PC USB.)*
 
 ```bash
-# 1. Segment Calibration Pattern (Red = Left Arm, Green = Chest, Blue = Right Arm):
-.venv-mac/bin/python -m composer.wearable.cli --mode ble --leds 25,10,25 --test-segments
+# 1. Standalone 124-BPM Music Beat-Pulse Showcase (macOS / swap `.venv-mac/bin/python` -> `python3` on STM32):
+.venv-mac/bin/python -m composer.wearable.cli --mode ble --demo
 
-# 2. Standalone 15-Second 124-BPM Music + Move FX Showcase on the Shirt:
-.venv-mac/bin/python -m composer.wearable.cli --mode ble --leds 25,10,25 --demo
-
-# 3. Turn All Shirt LEDs Off Cleanly:
+# 2. Turn All LEDs Off Cleanly:
 .venv-mac/bin/python -m composer.wearable.cli --mode ble --off
+
+# 3. Segment Calibration Pattern (requires extended `full` firmware: Red = Left Arm, Green = Chest, Blue = Right Arm):
+.venv-mac/bin/python -m composer.wearable.cli --mode ble --protocol full --leds 25,10,25 --test-segments
 
 # 4. Bench Test on Protoboard via USB Serial Cable:
 .venv-mac/bin/python -m composer.wearable.cli --mode serial --port /dev/cu.usbserial-0001 --demo
 
-# 5. Run Full Live CV-DAW Instrument + Synced BLE LED Shirt:
-.venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --wearable ble --wearable-leds 25,10,25
+# 5. Run Full GTK3 Interface + Synced BLE LED Strip (macOS & STM32):
+.venv-mac/bin/python interfaz/interfaz.py --wearable ble        # macOS
+./scripts/run_stm32_ui.sh                                      # STM32MP257F-DK (BLE on by default)
 
-# 6. Test Moves Lab Directly With the BLE LED Shirt (Zero Audio):
-.venv-mac/bin/python -m composer.moves.lab --dtw-dir datasets/moves --wearable ble --wearable-leds 25,10,25
+# 6. Run Direct CLI CV-DAW + BLE LED Strip (add `--wearable-mode limb` once sewn onto sleeves):
+.venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --wearable ble
 ```
 
 ---
 
 ## 8. STM32MP257F-DK Embedded Board Commands
 
-Full setup details live in [docs/STM32MP257F_DK.md](STM32MP257F_DK.md).
+Full setup details live in [docs/STM32MP257F_DK.md](STM32MP257F_DK.md). All commands run from `cd ~/cv-daw` on the board.
 
+### 8.1 Full GTK3 Interface Launcher (Recommended on STM32MP257F-DK)
+```bash
+# HDMI screen audio (lowest latency) + BLE LED strip + NPU YOLOv8n-Pose + raw YUY2 /dev/video7:
+./scripts/run_stm32_ui.sh
+
+# Bluetooth speaker audio instead of HDMI:
+./scripts/run_stm32_ui.sh --alsa-device default --period-frames 256 --alsa-periods 4
+
+# Without BLE LED strip:
+./scripts/run_stm32_ui.sh --wearable off
+```
+
+### 8.2 Direct Headless CLI Modes on STM32MP257F-DK (Without GTK3 UI)
+*(Replace `--alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3` with `--alsa-device default --period-frames 256 --alsa-periods 4` for Bluetooth speakers, or drop `--no-window` if you want the OpenCV HUD.)*
+
+```bash
+# Reusable camera + NPU flags for direct CLI tests:
+CAM='v4l2src device=/dev/video7 ! video/x-raw,format=YUY2,width=320,height=240,framerate=30/1 ! videoconvert ! video/x-raw,format=BGR ! queue max-size-buffers=1 leaky=downstream ! appsink drop=true max-buffers=1 sync=false'
+MODEL='/usr/local/x-linux-ai/pose-estimation/models/yolov8n_pose/yolov8n_256_quant_pt_uf_pose_coco-st.nb'
+
+# Band Mode (styles: lofi, latin, synthwave, dnb, unplugged):
+python3 -m composer.app --launch-engine --play-mode band --style latin \
+  --pose-backend stai-npu --npu-model "$MODEL" --gstreamer "$CAM" \
+  --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 --wearable ble --no-window
+
+# Air Guitar / Air Piano / Air Drums:
+python3 -m composer.app --launch-engine --play-mode air --air-instrument guitar \
+  --pose-backend stai-npu --npu-model "$MODEL" --gstreamer "$CAM" \
+  --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 --wearable ble --no-window
+
+# 4-Limb Mode (L_ARM,R_ARM,L_LEG,R_LEG):
+python3 -m composer.app --launch-engine --play-mode limbs --limb-presets nylon_guitar,electric_guitar,rhodes,drums \
+  --pose-backend stai-npu --npu-model "$MODEL" --gstreamer "$CAM" \
+  --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 --wearable ble --no-window
+
+# Multi-Person Fiesta / Ensemble Mode on NPU (up to 4 players):
+python3 -m composer.app --launch-engine --play-mode ensemble --ensemble-players 4 \
+  --pose-backend stai-npu --npu-model "$MODEL" --gstreamer "$CAM" \
+  --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 --wearable ble --no-window
+
+# Song Remix Mode (generate demo pack once on board):
+python3 -m composer.remix_prep --demo songs/sunset_groove
+python3 -m composer.app --launch-engine --play-mode remix --song songs/sunset_groove --no-stretch-stems \
+  --pose-backend stai-npu --npu-model "$MODEL" --gstreamer "$CAM" \
+  --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 --wearable ble --no-window
+```
+
+### 8.3 Build, Audio & NPU Diagnostics on STM32MP257F-DK
 ```bash
 # Cross-compile (with OpenSTLinux SDK sourced) or native-compile C++20 engine for Cortex-A35:
 ./scripts/build_stm32mp257.sh realtime/build
@@ -210,28 +337,11 @@ Full setup details live in [docs/STM32MP257F_DK.md](STM32MP257F_DK.md).
 # Benchmark Cortex-A35 DSP callback headroom offline (no speaker needed):
 ./realtime/build/cv-daw-engine --offline 2000 --demo --profile
 
-# Test ALSA audio output for 8 seconds:
+# Test ALSA HDMI audio output directly for 8 seconds:
 ./realtime/build/cv-daw-engine --demo --seconds 8 --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3
 
-# Run Moves Lab using VeriSilicon NPU MoveNet INT8 + GStreamer V4L2 camera:
-python3 -m composer.moves.lab \
-  --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1"
-
-# Run Full Headless CV-DAW + NPU Pose + ALSA Audio + BLE LED Shirt on STM32MP257F-DK:
-python3 -m composer.app \
-  --mode camera \
-  --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1" \
-  --style unplugged \
-  --play-mode band \
-  --launch-engine \
-  --alsa-device plughw:0,0 \
-  --period-frames 256 \
-  --alsa-periods 3 \
-  --wearable ble \
-  --wearable-leds 25,10,25 \
-  --no-window
+# Run Moves Lab using VeriSilicon NPU + GStreamer V4L2 camera:
+python3 -m composer.moves.lab --pose-backend stai-npu --npu-model "$MODEL" --gstreamer "$CAM"
 ```
 
 ---
@@ -258,9 +368,12 @@ MPLCONFIGDIR=/tmp/mplcache .venv-mac/bin/python -m unittest discover -s tests -v
 | :--- | :--- | :--- |
 | `--mode` | `camera` *(default)*, `video`, `mock` | Input source (`camera`, `--video file.mp4`, or synthetic `mock`) |
 | `--style` / `--genre` | `lofi` (default), `latin`, `synthwave`, `dnb`, `unplugged` | Musical style |
-| `--play-mode` | `band` *(default)*, `limbs`, `air`, `ensemble` | Mode D (`band`), Mode A (`limbs`), or Mode B (`air`) |
-| `--limb-presets` | `L_ARM,R_ARM,L_LEG,R_LEG` or rig key | Custom 4-limb instruments for `--play-mode limbs` |
+| `--play-mode` | `band` *(default)*, `limbs`, `air`, `remix`, `ensemble` | Mode D (`band`), Mode A (`limbs`), Mode B (`air`), Song Remix (`remix`), or 1–4 player Fiesta (`ensemble`) |
+| `--song` | path (`None`) | 4-stem Song Pack folder or `.wav`/`.mp3` file for live remixing |
+| `--no-stretch-stems` / `--fast-split` | flags (`False`) | Lock song stems to native BPM / use fast pure-NumPy 4-stem split |
+| `--limb-presets` | `L_ARM,R_ARM,L_LEG,R_LEG` or rig key | Custom 4-limb instruments (`nylon_guitar`, `electric_guitar`, `rhodes`, `marimba`, `synth`, `drums`) |
 | `--air-instrument` | `guitar` *(default)*, `piano`, `drums` | Hero instrument for `--play-mode air` |
+| `--ui-ipc` | flag (`False`) | Persistent headless JSON-lines control over `stdin` (used automatically by `interfaz/interfaz.py`) |
 | `--launch-engine` | flag (`False`) | Automatically start & stop the C++20 `cv-daw-engine` process |
 | `--camera` | int (`None`) | Explicit OpenCV camera index override |
 | `--gstreamer` | pipeline str (`None`) | GStreamer capture pipeline (e.g. STM32 CSI/V4L2) |
@@ -281,9 +394,12 @@ MPLCONFIGDIR=/tmp/mplcache .venv-mac/bin/python -m unittest discover -s tests -v
 | `--alsa-device` | str (`None`) | Linux/STM32 ALSA playback device (e.g. `default`, `plughw:0,0`) |
 | `--period-frames` | int (`128` / `256`) | Audio callback period size (multiple of `128`) |
 | `--alsa-periods` | int (`2..8`) | ALSA ring buffer period count |
+| `--audio-cpu` / `--fifo-priority` / `--mlock` | Linux RT flags | Pin ALSA audio thread CPU (e.g. `1`), `SCHED_FIFO` priority (`90`), and `mlockall` |
 | `--strict-alsa` / `--strict-rt` | flags (`False`) | Enforce exclusive hardware ALSA / mandatory `SCHED_FIFO` & `mlockall` |
-| `--wearable` | `off` *(default)*, `ble`, `serial`, `mock` | Stream music- & move-synced commands to the ESP32 WS2812B LED Shirt |
+| `--wearable` | `off` *(default)*, `ble`, `serial`, `mock` | Stream music- & move-synced commands to the ESP32 WS2812B LED Strip |
+| `--wearable-protocol` | `lr` *(default)*, `full` | `lr` = `L0..24`/`R0..24`/`OFF` (current ESP32 firmware), `full` = `S...`/`FX...`/`CFG` |
+| `--wearable-mode` | `music` *(default)*, `limb` | `music` = full strip pulses with live beat/events/stems, `limb` = per-sleeve arm fill |
 | `--wearable-leds` | `L,C,R` (`25,10,25`) | LED counts for `Left Arm, Chest, Right Arm` |
-| `--wearable-name` / `--wearable-addr` | str (`CV-DAW-SHIRT`) | Target BLE peripheral name or explicit MAC/UUID |
+| `--wearable-name` / `--wearable-addr` | `Playera_LED_ESP32` / `38:18:2B:8A:F6:AA` | Target BLE peripheral name or explicit MAC/UUID |
 | `--wearable-port` | str (`None`) | Serial port when `--wearable serial` |
 | `--wearable-no-reverse-left` | flag (`False`) | Disable shoulder$\rightarrow$wrist indexing inversion on left arm |

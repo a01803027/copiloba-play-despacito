@@ -1,0 +1,93 @@
+{
+  "key": "afrobeat",
+  "label": "Afrobeat",
+  "order": 11,
+  "base_midi": 50,
+  "scale": [0, 2, 4, 5, 7, 9, 10],
+  "bpm_default": 104,
+  "bpm_min": 96,
+  "bpm_max": 114,
+  "swing": 0.08,
+  "presets": [19, 25, 22, 14],
+  "strum_ms": 8,
+  "progression": [
+    {
+      "degree": 0,
+      "name": "D",
+      "voicing": [0, 2, 4]
+    },
+    {
+      "degree": 3,
+      "name": "G",
+      "voicing": [0, 2, 4]
+    },
+    {
+      "degree": 0,
+      "name": "D6",
+      "voicing": [0, 2, 4, 5]
+    },
+    {
+      "degree": 6,
+      "name": "C",
+      "voicing": [0, 2, 4]
+    }
+  ],
+  "bright_chord": {
+    "degree": 3,
+    "name": "G",
+    "voicing": [0, 2, 4]
+  },
+  "tension_chord": {
+    "degree": 6,
+    "name": "C",
+    "voicing": [0, 2, 4]
+  },
+  "comping_steps": [1, 4, 7, 10, 14],
+  "chord_duration_s": 0.28,
+  "motifs": {
+    "a": [
+      [1, 2, 1],
+      [4, 4, 2],
+      [7, 5, 1],
+      [10, 4, 2],
+      [14, 2, 1]
+    ],
+    "b": [
+      [0, 4, 2],
+      [3, 2, 1],
+      [6, 0, 2],
+      [10, 2, 1],
+      [13, 4, 2]
+    ]
+  },
+  "bass_pattern": [
+    [0, 0, 3],
+    [5, 4, 1],
+    [7, 0, 2],
+    [10, 2, 2],
+    [14, 4, 2]
+  ],
+  "drums": {
+    "kick_groove": [0, 7, 10],
+    "kick_full": [0, 3, 7, 10, 14],
+    "snare": [4, 11],
+    "hat_groove": [0, 3, 6, 10, 12],
+    "hat_full": [0, 2, 3, 6, 8, 10, 12, 14],
+    "open_hat": [6, 14],
+    "ghost_snare": [9, 15],
+    "fill_bar4": [
+      [12, 60],
+      [14, 61],
+      [15, 37]
+    ]
+  },
+  "fx": {
+    "cutoff_pad": [2600, 9400],
+    "cutoff_lead": [2400, 9800],
+    "reverb_pad": [0.12, 0.28],
+    "reverb_lead": [0.15, 0.32],
+    "delay_send": 0.16,
+    "resonance": 0.82,
+    "sidechain": 0.15
+  }
+}

@@ -45,6 +45,15 @@ class AirRedesignTests(unittest.TestCase):
         self.hits(mode, 0.40, landmarks(right=(1.15, 0.35)))
         self.assertFalse(self.hits(mode, 0.45, landmarks(right=(1.15, 0.25))))
 
+    def test_fretting_and_posture_preserve_pitch(self):
+        for style in ('lofi', 'techno', 'rock', 'disco', 'afrobeat'):
+            guitar = AirInstrumentMode(get_style(style), 'guitar')
+            for i in range(20):
+                self.play(guitar, i / 30, landmarks(left=(-.35, 1.1 - i * .09)))
+                root, fifth = guitar.guitar_notes[:2]
+                self.assertEqual(fifth - root, 7)
+                self.assertEqual(guitar.controls(Features(torso_lean=.5), 100)['bend'], [0.] * 4)
+
     def test_piano_crossing_preserves_shared_key_mapping_and_sustain(self):
         mode = AirInstrumentMode(get_style('lofi'), 'piano', AirSettings(2.0, 2))
         self.hits(mode, 0.0, landmarks(left=(-0.70, 0), right=(0.70, 0)))

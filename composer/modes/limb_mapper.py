@@ -25,6 +25,52 @@ _DIRECT_HOLD_SECONDS = {'piano': 0.95, 'guitar': 1.2, 'synth': 0.55}
 _ARM_DRUM_ZONES = ((38, 48, 49), (42, 45, 51))  # Low to high strike starts
 
 
+class ArmStroke:
+    """Measure a 2D wrist excursion, retaining its origin through short occlusions."""
+
+    def __init__(self):
+        self.anchor = self.previous = self.direction = None
+        self.return_direction = None
+        self.return_seen = -1.0
+        self.seen = -1.0
+        self.furthest = 0.0
+
+    def update(self, hand, timestamp):
+        if hand is None:
+            return None
+        dt = timestamp - self.seen
+        self.seen = timestamp
+        previous, self.previous = self.previous, hand
+        if previous is None or not 0 < dt <= 0.14:
+            self.anchor, self.direction, self.return_direction = hand, None, None
+            return None
+        dx, dy = hand[0] - self.anchor[0], hand[1] - self.anchor[1]
+        if self.direction is not None:
+            along = dx * self.direction[0] + dy * self.direction[1]
+            self.furthest = max(along, self.furthest)
+            if self.furthest - along >= 0.085:
+                self.return_direction = self.direction
+                self.return_seen = timestamp
+                self.anchor, self.direction = hand, None
+            return None
+        if self.return_direction is not None:
+            # Follow the rest of the return stroke so a small repeated tap has its full travel.
+            if timestamp - self.return_seen > 0.15:
+                self.return_direction = None
+            elif dx * self.return_direction[0] + dy * self.return_direction[1] < -0.01:
+                self.return_seen = timestamp
+                self.anchor = hand
+                return None
+        travel = math.hypot(dx, dy)
+        speed = math.dist(previous, hand) / dt
+        if travel >= 0.135 and speed >= 0.58:
+            self.direction = (dx / travel, dy / travel)
+            self.return_direction = None
+            self.furthest = travel
+            return clamp(0.75 - 0.55 * self.anchor[1]), speed
+        return None
+
+
 class LimbMapperMode:
     """High-sensitivity, harmonically locked 4-limb band rig."""
 
@@ -55,15 +101,14 @@ class LimbMapperMode:
         self.current_chord_name = self.current_chord.name
 
     def reset_direct_gestures(self):
-        self._arm_peak = [None, None]
-        self._arm_bottom = [None, None]
+        self._arm_strokes = [ArmStroke(), ArmStroke()]
         self._foot_planted = [False, False]
         self._last_pose_time = None
 
     def reset_direct_limbs(self, limbs):
         for limb in limbs:
             if limb < 2:
-                self._arm_peak[limb] = self._arm_bottom[limb] = None
+                self._arm_strokes[limb] = ArmStroke()
             else:
                 self._foot_planted[limb - 2] = False
         self._direct_releases = {key: due for key, due in self._direct_releases.items()
@@ -87,31 +132,18 @@ class LimbMapperMode:
         self._last_pose_time = pose.timestamp
         strikes = []
         for i, hand in enumerate(pose.hands):
-            if hand is None:
-                self._arm_peak[i] = self._arm_bottom[i] = None
-                continue
-            y = hand[1]  # shoulder-relative, in torso lengths, down is positive
-            bottom = self._arm_bottom[i]
-            if bottom is not None:
-                self._arm_bottom[i] = max(y, bottom)
-                if self._arm_bottom[i] - y >= 0.18:
-                    self._arm_bottom[i] = None
-                    self._arm_peak[i] = y
-                continue
-            peak = self._arm_peak[i]
-            self._arm_peak[i] = y if peak is None else min(peak, y)
-            down_speed = -(features.left_vy, features.right_vy)[i]
-            if y - self._arm_peak[i] >= 0.22 and down_speed >= 1.10:
-                strikes.append((i, clamp(0.75 - 0.55 * self._arm_peak[i]), down_speed))
-                self._arm_bottom[i] = y
+            strike = self._arm_strokes[i].update(hand, pose.timestamp)
+            if strike is not None:
+                height, speed = strike
+                strikes.append((i, height, speed))
 
         for i, (lift, speed) in enumerate(((features.left_leg_lift, features.left_leg_speed),
                                            (features.right_leg_lift, features.right_leg_speed))):
             if not features.legs_visible:
                 self._foot_planted[i] = False
-            elif lift <= 0.07:
+            elif lift <= 0.06:
                 self._foot_planted[i] = True
-            elif self._foot_planted[i] and lift >= 0.26 and speed >= 0.55:
+            elif self._foot_planted[i] and lift >= 0.14:
                 strikes.append((2 + i, lift, speed))
                 self._foot_planted[i] = False
 

@@ -8,7 +8,7 @@ from ..brain import Event
 from ..features import Features
 from ..modes.ensemble import BUSES, ROLES, Ensemble
 
-STYLES = dict(lofi='lofi', afrobeat='latin', disco='synthwave', techno='dnb', rock='unplugged')
+DANCE_STYLES = ('lofi', 'afrobeat', 'disco', 'techno', 'rock')
 AIR = dict(guitarra='guitar', bateria='drums', piano='piano')
 LIMBS = dict(PIANO='rhodes', MARIMBA='marimba', BATERIA='drums', SYNTHE='synth', ELECTRICA='electric_guitar')
 SLOTS = ('brazo_izq', 'brazo_der', 'pierna_izq', 'pierna_der')
@@ -78,9 +78,10 @@ class MenuControl:
         if kind == 'detener':
             paused = True
         elif kind == 'modo_baile':
-            style = STYLES[payload]
+            if payload not in DANCE_STYLES:
+                raise ValueError('Estilo de baile desconocido')
             composer.set_play_mode('band')
-            composer.set_genre(style)
+            composer.set_genre(payload)
             composer.band.next_frame = None
             composer.band.presets_dirty = True
         elif kind == 'modo_instrumento':

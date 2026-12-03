@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from math import hypot, isfinite
+from math import copysign, hypot, isfinite
 
 from ..brain import Event, KICK_MIN_GAP_FRAMES, MOVE_HIT_CUSHION_FRAMES, RATE
 from ..features import Features, clamp
@@ -81,7 +81,8 @@ class AirPose:
                         vertical[i] = (old[1] - hand[1]) / dt
         hip_x = (points[23][0] + points[24][0]) * 0.5
         shoulder_x = (points[11][0] + points[12][0]) * 0.5
-        lean = clamp((shoulder_x - hip_x) / (0.45 * self.scale[0]), -1, 1)
+        offset = (shoulder_x - hip_x) / self.scale[0]
+        lean = copysign(clamp((abs(offset) - 0.06) / (0.45 - 0.06)), offset)
         return Features(tracked=True, energy=clamp(max(speeds) / 5), left_height=heights[0],
                         right_height=heights[1], left_speed=speeds[0], right_speed=speeds[1],
                         left_vy=vertical[0], right_vy=vertical[1], torso_lean=lean)
@@ -138,6 +139,10 @@ class AirInstrumentMode:
     def set_style(self, style):
         self.style = style
         self._chord_y_anchor = None
+        scale = style.scale
+        playable = [d for d in range(len(scale))
+                    if degree_to_midi(d + 4, 0, scale) - scale[d] == 7]
+        self.guitar_degrees = (playable or [0])[:6]
         self._select_guitar_chord(1.10)
 
     def reset_tracking(self):
@@ -152,7 +157,6 @@ class AirInstrumentMode:
         self.last_pad_hit = ('', -10.0)
         self.last_kick = -KICK_MIN_GAP_FRAMES
         self._chord_y_anchor = None
-        self.guitar_vibrato = 0.0
         self.hihat_open = False
         self._hand_held_note = [None, None]
 
@@ -184,9 +188,9 @@ class AirInstrumentMode:
 
     def _select_guitar_chord(self, hand_y):
         scale = self.style.scale
-        zones = min(6, len(scale))
+        zones = len(self.guitar_degrees)
         pos = clamp((1.10 - hand_y) / 1.65) * zones
-        degree = min(zones - 1, int(pos))
+        degree = self.guitar_degrees[min(zones - 1, int(pos))]
         # Schmitt-trigger hysteresis after initial chord lock prevents wrist tremor flickering.
         if self._chord_y_anchor is not None and hasattr(self, 'chord_degree') and degree != self.chord_degree:
             if abs(hand_y - self._chord_y_anchor) < 0.042:
@@ -198,7 +202,7 @@ class AirInstrumentMode:
         root = degree_to_midi(degree, base, scale)
         third = degree_to_midi(degree + 2, base, scale) - root
         fifth = degree_to_midi(degree + 4, base, scale) - root
-        quality = {(4, 7): '', (3, 7): 'm', (3, 6): 'dim'}.get((third, fifth))
+        quality = {(4, 7): '', (3, 7): 'm'}.get((third, fifth))
         if quality is None:
             # Custom scales may lack a conventional triad. Use a playable power chord.
             quality, third, fifth = '5', 7, 7
@@ -228,15 +232,6 @@ class AirInstrumentMode:
                         events.append(Event(3, 0, 42, move.intensity, frame))
         if pose.hands[0] is not None:
             self._select_guitar_chord(pose.hands[0][1])
-            prev_l = previous.hands[0] if previous else None
-            if prev_l is not None and dt > 0:
-                l_vy = (pose.hands[0][1] - prev_l[1]) / dt
-                # Fretting-hand micro-oscillation drives authentic string vibrato bend!
-                self.guitar_vibrato = 0.65 * self.guitar_vibrato + 0.35 * clamp(l_vy * 0.22, -0.85, 0.85)
-            else:
-                self.guitar_vibrato *= 0.85
-        else:
-            self.guitar_vibrato *= 0.80
         hand = pose.hands[1]
         old = previous.hands[1] if previous else None
         if hand is None:
@@ -396,14 +391,13 @@ class AirInstrumentMode:
         return events
 
     def controls(self, features, bpm):
-        bend = clamp(features.torso_lean * 1.6 + self.guitar_vibrato, -1.8, 2.0) if self.instrument == 'guitar' else 0.0
         squat_warm = 1.0 - 0.52 * features.squat_depth
         air_cut = clamp(12500.0 * squat_warm, 1400.0, 14000.0)
         pan_lead = clamp(features.lateral_balance * 0.35 + features.head_tilt * 0.25, -0.55, 0.55)
         rev_exp = 0.08 * features.expansion
         return dict(bpm=bpm, energy=max(0.35, features.energy), cutoff=[air_cut, air_cut, 12500.0, 13500.0],
                     gain=[0.87, 0.85, 0.78, 0.89], reverb=[0.11 + rev_exp, 0.16 + rev_exp, 0.05, 0.06],
-                    bend=[bend, 0.0, 0.0, 0.0], pan=[pan_lead * 0.5, pan_lead, 0.0, 0.0],
+                    bend=[0.0] * 4, pan=[pan_lead * 0.5, pan_lead, 0.0, 0.0],
                     delay_send=clamp(0.08 + 0.18 * abs(features.head_tilt), 0.0, 0.45),
                     resonance=clamp(0.75 + 0.35 * features.squat_depth, 0.70, 1.45), sidechain=0.0)
 

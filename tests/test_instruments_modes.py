@@ -86,7 +86,7 @@ class InstrumentsAndModesTests(unittest.TestCase):
                 parse_limb_assignment(f'{name},rhodes,synth,drums')
         parser = _build_parser()
         choices = next(action.choices for action in parser._actions if action.dest == 'genre')
-        self.assertEqual(set(choices), {'unplugged', 'lofi', 'latin', 'synthwave', 'dnb'})
+        self.assertEqual(set(choices), {'unplugged', 'lofi', 'latin', 'synthwave', 'dnb', 'rock', 'techno', 'disco', 'afrobeat'})
         self.assertFalse(any('--christmas' in action.option_strings for action in parser._actions))
 
     def test_foreshortening_calibrator_idle_beat_gate_and_core_body_head_sounds(self):

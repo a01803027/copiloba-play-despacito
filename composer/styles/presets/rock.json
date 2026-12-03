@@ -1,0 +1,91 @@
+{
+  "key": "rock",
+  "label": "Rock",
+  "order": 8,
+  "base_midi": 52,
+  "scale": [0, 2, 4, 5, 7, 9, 10],
+  "bpm_default": 112,
+  "bpm_min": 100,
+  "bpm_max": 126,
+  "swing": 0.01,
+  "presets": [21, 20, 22, 13],
+  "strum_ms": 11,
+  "progression": [
+    {
+      "degree": 0,
+      "name": "E5",
+      "voicing": [0, 4, 7]
+    },
+    {
+      "degree": 6,
+      "name": "D5",
+      "voicing": [0, 4, 7]
+    },
+    {
+      "degree": 3,
+      "name": "A5",
+      "voicing": [0, 4, 7]
+    },
+    {
+      "degree": 0,
+      "name": "E5",
+      "voicing": [0, 4, 7]
+    }
+  ],
+  "bright_chord": {
+    "degree": 6,
+    "name": "D5",
+    "voicing": [0, 4, 7]
+  },
+  "tension_chord": {
+    "degree": 0,
+    "name": "E5",
+    "voicing": [0, 4, 7]
+  },
+  "comping_steps": [0, 3, 8, 10],
+  "chord_duration_s": 0.48,
+  "motifs": {
+    "a": [
+      [0, 0, 3],
+      [4, 4, 2],
+      [7, 6, 1],
+      [8, 7, 4]
+    ],
+    "b": [
+      [0, 7, 3],
+      [4, 6, 2],
+      [8, 4, 2],
+      [12, 0, 4]
+    ]
+  },
+  "bass_pattern": [
+    [0, 0, 3],
+    [4, 0, 2],
+    [8, 4, 3],
+    [11, 3, 1],
+    [12, 0, 3]
+  ],
+  "drums": {
+    "kick_groove": [0, 8, 10],
+    "kick_full": [0, 6, 8, 10],
+    "snare": [4, 12],
+    "hat_groove": [0, 2, 4, 6, 8, 10, 12, 14],
+    "hat_full": [0, 2, 4, 6, 8, 10, 12, 14],
+    "open_hat": [14],
+    "ghost_snare": [11],
+    "fill_bar4": [
+      [12, 38],
+      [14, 45],
+      [15, 49]
+    ]
+  },
+  "fx": {
+    "cutoff_pad": [2400, 9500],
+    "cutoff_lead": [3000, 11000],
+    "reverb_pad": [0.08, 0.24],
+    "reverb_lead": [0.1, 0.25],
+    "delay_send": 0.12,
+    "resonance": 0.85,
+    "sidechain": 0.18
+  }
+}

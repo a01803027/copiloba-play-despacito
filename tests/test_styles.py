@@ -6,8 +6,8 @@ from composer.styles import REGISTRY, STYLE_ORDER, StyleRegistry, get_style
 
 
 class StyleRegistryTests(unittest.TestCase):
-    def test_all_four_distinct_core_styles_load_and_validate(self):
-        expected = ('lofi', 'latin', 'synthwave', 'dnb')
+    def test_all_distinct_core_styles_load_and_validate(self):
+        expected = ('lofi', 'latin', 'synthwave', 'dnb', 'rock', 'techno', 'disco', 'afrobeat')
         self.assertEqual(STYLE_ORDER, expected)
         # Ensure each style has a distinct musical/timbral identity (BPM default + preset combo).
         identities = set()
@@ -23,9 +23,9 @@ class StyleRegistryTests(unittest.TestCase):
             self.assertLessEqual(style.bpm_min, style.bpm_default)
             self.assertLessEqual(style.bpm_default, style.bpm_max)
             identities.add((style.presets, int(style.bpm_default), style.base_midi))
-        self.assertEqual(len(identities), 4)
+        self.assertEqual(len(identities), len(expected))
         drum_kits = {get_style(k).presets[3] for k in expected}
-        self.assertEqual(drum_kits, {13, 14, 15, 16})
+        self.assertEqual(drum_kits, {12, 13, 14, 15, 16})
 
     def test_navigation_cycles_cleanly(self):
         first = STYLE_ORDER[0]

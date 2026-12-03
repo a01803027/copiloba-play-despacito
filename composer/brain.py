@@ -820,8 +820,12 @@ class Composer:
                     Event(1, 1, midi, 0.0, target + slot_offset + dur_frames),
                 ))
 
+            light_footwork = features.legs_visible and lower_drive >= 0.14
+            groove_section = self.section in ('GROOVE', 'CHORUS', 'DROP') or cg_now
+            play_groove = groove_section or (self.section == 'INTRO' and light_footwork)
+
             # Layer 2 — Lower-Body-Driven Bassline (minimal root sustain when feet stay planted!).
-            if (self.section in ('GROOVE', 'CHORUS', 'DROP') or cg_now) and not paused:
+            if play_groove and not paused:
                 if sparse_feet:
                     if slot == 0:
                         bass_root = max(28, min(52, degree_to_midi(self.chord_degree, max(28, p.base_midi - 12), p.scale)))
@@ -870,13 +874,8 @@ class Composer:
             elif sparse_feet and drums_playing:
                 if slot == 0 and self.section in ('GROOVE', 'CHORUS'):
                     self._try_emit_kick(events, target, 0.38)
-            elif (self.section in ('GROOVE', 'CHORUS', 'DROP') or cg_now) and drums_playing:
-                # 5-stage continuous rhythmic density morph driven by lower_drive / energy:
-                #   Stage 1 (<0.28): sparse downbeat kick pulse
-                #   Stage 2 (0.28..0.42): pocket kick + woody rim/maraca whisper
-                #   Stage 3 (0.42..0.58): groove kick + snare backbeat + quarter-note hats
-                #   Stage 4 (0.58..0.76): full groove hats + open-hat lifts
-                #   Stage 5 (>=0.76 or DROP/custom): ghost snares + dynamic bar-4 fills
+            elif play_groove and drums_playing:
+                # Gentle steps use the preset groove; stronger drive opens the full kit and fills.
                 rhythm_e = clamp(0.75 * lower_drive + 0.25 * live_energy) if features.legs_visible else live_energy
                 if cg_now:
                     rhythm_e = max(0.76, rhythm_e)
@@ -889,22 +888,12 @@ class Composer:
                     for f_step, f_note in drums.fill_bar4:
                         if f_step == slot:
                             events.append(Event(3, 0, f_note, clamp(0.48 + 0.34 * rhythm_e, 0.35, 0.88), target + slot_offset))
-                elif features.legs_visible and drive_stage < 0.28 and not cg_now:
-                    if slot == 0:
-                        self._try_emit_kick(events, target, clamp(0.42 + 0.25 * rhythm_e, 0.38, 0.65))
-                elif features.legs_visible and drive_stage < 0.42 and not cg_now:
-                    if slot in drums.kick_groove:
-                        self._try_emit_kick(events, target, clamp(0.46 + 0.30 * rhythm_e, 0.40, 0.74))
-                    if slot in (4, 12):
-                        events.append(Event(3, 0, 37, clamp(0.32 + 0.22 * rhythm_e, 0.28, 0.56), target + slot_offset))
-                    elif slot in (2, 10):
-                        events.append(Event(3, 0, 70, clamp(0.24 + 0.18 * rhythm_e, 0.20, 0.46), target + slot_offset))
                 else:
                     kicks = drums.kick_full if use_full else drums.kick_groove
                     hats = drums.hat_full if use_full else drums.hat_groove
                     if slot in kicks:
                         self._try_emit_kick(events, target, clamp(0.50 + 0.40 * rhythm_e, 0.38, 0.92))
-                    if active_footwork and slot in drums.snare and (use_full or drive_stage >= 0.32):
+                    if slot in drums.snare and (light_footwork or use_full or drive_stage >= 0.32):
                         events.append(Event(3, 0, 38, clamp(0.38 + 0.38 * rhythm_e, 0.30, 0.84), target + slot_offset))
                     if slot in hats or (cg_flavor == 0 and slot % 4 == 2):
                         open_ok = (use_full and slot in drums.open_hat and features.expansion > 0.50) or (cg_flavor == 0 and slot % 4 == 2)

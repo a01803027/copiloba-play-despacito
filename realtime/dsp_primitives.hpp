@@ -324,6 +324,7 @@ struct Voice {
     uint32_t wg_write = 0;
     float wg_lp = 0.f;
     float wg_feedback = 0.997f;
+    float wg_filter_delay = 0.f;
     float wg_damp = 0.45f;
     float body_z1 = 0.f;
     float body_z2 = 0.f;
@@ -547,6 +548,8 @@ struct Voice {
                 wg_damp = 0.24f + 0.22f * velocity;
             }
 
+            wg_filter_delay = (1.f - wg_damp) / wg_damp;
+
             // Seed initial waveguide buffer with pluck-position comb + pick hardness filtering (zero RT allocs).
             float period = std::clamp(1.f / std::max(increment, 1.f / float(wg_size - 8)), 6.f, float(wg_size - 8));
             uint32_t seed_len = std::min(wg_size, uint32_t(period) + 4u);
@@ -613,6 +616,7 @@ struct Voice {
             wg_feedback = 0.9950f;
             wg_damp = 0.24f + 0.22f * velocity;
         }
+        wg_filter_delay = (1.f - wg_damp) / wg_damp;
         float period = std::clamp(1.f / std::max(increment, 1.f / float(wg_size - 8)), 6.f, float(wg_size - 8));
         uint32_t seed_len = std::min(wg_size, uint32_t(period) + 4u);
         float smooth = (preset_id == 19) ? 0.42f : ((preset_id == 23) ? 0.55f : (0.18f + 0.20f * (1.f - velocity)));
@@ -1016,7 +1020,7 @@ struct Voice {
             // Karplus-Strong / Extended Waveguide Plucked Strings (Presets 19..23):
             //   19: Nylon Guitar, 20: Steel Guitar, 21: Electric Guitar, 22: Electric/Slap Bass, 23: Upright Bass
             float inc = std::max(increment * bend_ratio, 1.f / float(wg_size - 8));
-            float period = std::clamp(1.f / inc - 0.45f, 4.f, float(wg_size - 8));
+            float period = std::clamp(1.f / inc - wg_filter_delay, 4.f, float(wg_size - 8));
             float read_pos = float(wg_write) + float(wg_size) - period;
             uint32_t i0 = uint32_t(read_pos) & (wg_size - 1);
             uint32_t i1 = (i0 + 1u) & (wg_size - 1);
