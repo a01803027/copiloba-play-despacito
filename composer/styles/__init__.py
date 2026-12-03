@@ -15,7 +15,8 @@ class StyleRegistry:
         loaded: list[StyleBlueprint] = []
         if self.presets_dir.is_dir():
             for path in sorted(self.presets_dir.glob('*.json')):
-                loaded.append(load_style_json(path))
+                if not path.name.startswith('.'):
+                    loaded.append(load_style_json(path))
         loaded.sort(key=lambda s: (s.order, s.key))
         self._styles = {style.key: style for style in loaded}
 

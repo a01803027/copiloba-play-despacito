@@ -4,8 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from pathlib import Path
+import re
 import selectors
+import shutil
 import subprocess
 import sys
 import time
@@ -33,6 +36,89 @@ def default_build_dir():
         return preferred
     fallback = ROOT / 'realtime/build'
     return fallback if fallback.is_dir() else preferred
+
+
+def _resolve_linux_audio_env(args) -> dict[str, str] | None:
+    """Configure low-latency PipeWire quantum & route ALSA `default` to active BlueZ A2DP speakers."""
+    if not sys.platform.startswith('linux') or args.offline_audio:
+        return None
+    alsa_dev = (getattr(args, 'alsa_device', None) or 'default').strip()
+    if alsa_dev not in ('default', 'pipewire'):
+        return None
+
+    period = int(getattr(args, 'period', None) or getattr(args, 'period_frames', None) or 256)
+    child_env = os.environ.copy()
+    child_env.setdefault('PIPEWIRE_LATENCY', f'{period}/48000')
+    if os.environ.get('PIPEWIRE_RUNTIME_DIR'):
+        return child_env
+
+    wpctl = shutil.which('wpctl')
+    if not wpctl:
+        return child_env
+
+    uid_dir = f'/run/user/{os.geteuid()}'
+    xdg_dir = os.environ.get('XDG_RUNTIME_DIR', '')
+    candidates: list[str] = []
+    for d in (uid_dir, '/run/user/0', '/run/user/1000', xdg_dir):
+        if d and d not in candidates and Path(d, 'pipewire-0').exists():
+            candidates.append(d)
+
+    fallback_dir: str | None = None
+    for runtime_dir in candidates:
+        probe_env = os.environ.copy()
+        probe_env['XDG_RUNTIME_DIR'] = runtime_dir
+        probe_env['PIPEWIRE_RUNTIME_DIR'] = runtime_dir
+        try:
+            res = subprocess.run(
+                [wpctl, 'status'],
+                env=probe_env,
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if res.returncode == 0 and 'Sinks:' in (res.stdout or '') and fallback_dir is None:
+            fallback_dir = runtime_dir
+        if '[bluez5]' not in (res.stdout or ''):
+            continue
+
+        dev_m = re.search(r'\b\d+\.\s+(.+?)\s+\[bluez5\]', res.stdout)
+        bt_name = dev_m.group(1).strip() if dev_m else 'Bluetooth Speaker'
+        sinks_block = res.stdout.split('Sinks:', 1)[1].split('Sources:', 1)[0] if 'Sinks:' in res.stdout else ''
+        if dev_m and sinks_block:
+            sink_m = re.search(r'(\*?)\s*(\d+)\.\s+' + re.escape(bt_name), sinks_block)
+            if sink_m and sink_m.group(1) != '*':
+                subprocess.run([wpctl, 'set-default', sink_m.group(2)], env=probe_env, timeout=1.0, check=False)
+
+        try:
+            vol_res = subprocess.run(
+                [wpctl, 'get-volume', '@DEFAULT_AUDIO_SINK@'],
+                env=probe_env,
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            vol_m = re.search(r'Volume:\s*([0-9.]+)', vol_res.stdout or '')
+            if vol_m and float(vol_m.group(1)) <= 0.20:
+                subprocess.run([wpctl, 'set-volume', '@DEFAULT_AUDIO_SINK@', '0.75'], env=probe_env, timeout=1.0, check=False)
+            if 'MUTED' in (vol_res.stdout or ''):
+                subprocess.run([wpctl, 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'], env=probe_env, timeout=1.0, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+        child_env['PIPEWIRE_RUNTIME_DIR'] = runtime_dir
+        print(
+            f'[Audio] Bluetooth A2DP "{bt_name}" activo en PipeWire ({runtime_dir}, '
+            f'PIPEWIRE_LATENCY={child_env["PIPEWIRE_LATENCY"]})',
+            flush=True,
+        )
+        return child_env
+    if fallback_dir is not None:
+        child_env['PIPEWIRE_RUNTIME_DIR'] = fallback_dir
+    return child_env
 
 
 def start_engine(args):
@@ -76,7 +162,8 @@ def start_engine(args):
         command += ['--strict-rt']
     if args.seconds and not args.offline_audio and not getattr(args, 'performance', False):
         command += ['--seconds', str(args.seconds + 10)]
-    process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, bufsize=1)
+    engine_env = _resolve_linux_audio_env(args)
+    process = subprocess.Popen(command, cwd=ROOT, env=engine_env, stdout=subprocess.PIPE, text=True, bufsize=1)
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
     deadline = time.monotonic() + 15
@@ -201,8 +288,8 @@ def main():
             parse_limb_assignment(args.limb_presets)
         except ValueError as exc:
             parser.error(str(exc))
-    if multiplayer and args.mode != 'mock' and args.pose_backend not in ('auto', 'mediapipe'):
-        parser.error('ensemble requiere MediaPipe para detectar varias personas')
+    if multiplayer and args.mode != 'mock' and args.pose_backend not in ('auto', 'mediapipe', 'stai-npu', 'movenet-tflite'):
+        parser.error('ensemble requiere MediaPipe o YOLOv8-Pose (stai-npu / movenet-tflite)')
     if args.inference_width is None:
         args.inference_width = 640 if multiplayer else 320
     if args.live_record and (not args.launch_engine or args.offline_audio or args.diagnose is not None or args.record):
@@ -273,7 +360,25 @@ def main():
             import cv2
 
             if ensemble:
-                detector = PoseTracker(args.pose_model, inference_width=args.inference_width, num_poses=args.ensemble_players)
+                if args.pose_backend in ('stai-npu', 'movenet-tflite') or args.npu_model:
+                    detector = create_pose_backend(
+                        args.pose_backend,
+                        pose_model=args.pose_model,
+                        inference_width=args.inference_width,
+                        npu_model=args.npu_model,
+                    )
+                else:
+                    try:
+                        detector = PoseTracker(
+                            args.pose_model, inference_width=args.inference_width, num_poses=args.ensemble_players
+                        )
+                    except ImportError:
+                        detector = create_pose_backend(
+                            'auto',
+                            pose_model=args.pose_model,
+                            inference_width=args.inference_width,
+                            npu_model=args.npu_model,
+                        )
             else:
                 detector = create_pose_backend(
                     args.pose_backend,
@@ -395,13 +500,13 @@ def main():
 
             frame = bridge.metric(0)
             events = ensemble.events(frame) if ensemble else composer.update(features, frame, elapsed, pose=air_pose)
-            if shirt is not None:
-                shirt.update(features, composer)
-            ctrl = ensemble.controls() if ensemble else composer.controls(features)
-            bridge.controls(ctrl)
             for event in events:
                 bridge.send(event)
                 notes += event.kind == 0
+            ctrl = ensemble.controls() if ensemble else composer.controls(features)
+            bridge.controls(ctrl)
+            if shirt is not None:
+                shirt.update(features, composer)
             if cv2 is not None and not args.no_window and is_new_pose:
                 if ensemble:
                     display = ensemble.draw(cv2, detector, image, mirror)

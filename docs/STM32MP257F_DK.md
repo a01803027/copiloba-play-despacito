@@ -115,7 +115,7 @@ Find your camera device (`ls /dev/video*` or `v4l2-ctl --list-devices`) and run 
 # USB webcam (most plug-and-play):
 python3 -m composer.moves.lab \
   --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1"
+  --gstreamer "v4l2src device=/dev/video7 ! video/x-raw,width=320,height=240,framerate=30/1 ! queue max-size-buffers=1 leaky=downstream ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false"
 
 # If you want to specify the exact MoveNet .nb model path explicitly:
 python3 -m composer.moves.lab \
@@ -130,17 +130,17 @@ python3 -m composer.moves.lab \
 
 ## Step 6 — Run Full Live Music Instrument & Deploy Custom ML Dance Models
 
-### Launch Full Live CV-DAW on STM32MP257F-DK
+### Launch Full Live CV-DAW on STM32MP257F-DK (Ultra-Low-Latency `320×240` Pipeline)
 ```bash
 python3 -m composer.app \
   --mode camera \
   --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1" \
+  --gstreamer "v4l2src device=/dev/video7 ! video/x-raw,width=320,height=240,framerate=30/1 ! queue max-size-buffers=1 leaky=downstream ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false" \
   --style lofi \
   --launch-engine \
-  --alsa-device plughw:0,0 \
+  --alsa-device default \
   --period-frames 256 \
-  --alsa-periods 3 \
+  --alsa-periods 4 \
   --no-window
 ```
 
@@ -190,12 +190,12 @@ Simply append `--wearable ble --wearable-leds <left>,<chest>,<right>` to your la
 python3 -m composer.app \
   --mode camera \
   --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1" \
+  --gstreamer "v4l2src device=/dev/video7 ! video/x-raw,width=320,height=240,framerate=30/1 ! queue max-size-buffers=1 leaky=downstream ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false" \
   --style lofi \
   --launch-engine \
-  --alsa-device plughw:0,0 \
+  --alsa-device default \
   --period-frames 256 \
-  --alsa-periods 3 \
+  --alsa-periods 4 \
   --wearable ble \
   --wearable-leds 25,10,25 \
   --no-window
@@ -210,7 +210,8 @@ python3 -m composer.app \
 | `Audio device initialization failed` | Run `aplay -l`, then pass `--alsa-device plughw:<card>,<dev> --period-frames 256 --alsa-periods 3`. Never use raw `hw:0,0` unless your codec natively supports `FLOAT_LE`. |
 | `No STAI NPU pose model found` | Run `find /usr/local -name "*.nb" -o -name "*.tflite"` and pass the exact file with `--npu-model <path>`. |
 | Camera won't open with `--camera 0` / USB webcam shows 2 `/dev/video*` nodes | Run `v4l2-ctl --list-devices`. On STM32MP257F-DK, `/dev/video0..6` are DCMIPP/VDEC/VENC hardware nodes, so a USB webcam (e.g. Logitech C920) lands on `/dev/video7` + `/dev/video8` (use the **first** node `/dev/video7` in `--gstreamer`; `/dev/video8` is UVC metadata only). |
-| Playing audio to a **Bluetooth A2DP speaker** (`bluetoothctl connect ...`) | Do **not** pass `plughw:0,0` (wired codec). Pass `--alsa-device default --period-frames 256 --alsa-periods 4` so ALSA routes through PipeWire/PulseAudio to the connected Bluetooth speaker. |
+| Playing audio to a **Bluetooth A2DP speaker** (`bluetoothctl connect ...`) | Pass `--alsa-device default --period-frames 256 --alsa-periods 4`. On OpenSTLinux 6.6 Scarthgap, `composer.app` auto-detects `[bluez5]` on `/run/user/0`, sets `PIPEWIRE_RUNTIME_DIR=/run/user/0` + `PIPEWIRE_LATENCY=256/48000`, and rescues `10%` default volume to `75%`. *(Plug wired speakers into HDMI audio-out `--alsa-device plughw:0,0` for `< 55 ms` total latency!)* |
+| Indoor USB webcam drops to ~16 FPS (e.g. Logitech C920) | `LatestCamera` now automatically sets `v4l2-ctl -c exposure_dynamic_framerate=0` to lock 30 FPS; also use `width=320,height=240` + `queue max-size-buffers=1 leaky=downstream` + `appsink drop=true max-buffers=1 sync=false` in `--gstreamer`. |
 | Low NPU pose detection rate in dim room | Improve frontal lighting or lower `min_valid_score` in `StaiMpuPoseTracker` (default `0.28`). |
 | Audio underruns (`xruns > 0`) | Use `--period-frames 256 --alsa-periods 3`, verify Core 1 `SCHED_FIFO` limits, and confirm `CV_DAW_VOICES_PER_LIMB=8` in the `audio-ready` startup line. |
 | BLE shirt `CV-DAW-SHIRT` not found | Run `bluetoothctl power on` and `bluetoothctl scan le` to confirm `CV-DAW-SHIRT` is advertising; if `hci0` is down on STM32MP257F-DK, run `rfkill unblock bluetooth && hciconfig hci0 up`. |

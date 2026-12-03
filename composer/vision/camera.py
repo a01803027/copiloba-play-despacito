@@ -1,10 +1,46 @@
 """Threaded low-latency camera capture and async Pose-Only vision worker (~28-30 FPS)."""
 from __future__ import annotations
 
+from pathlib import Path
 import queue
+import re
+import shutil
+import subprocess
 import sys
 import threading
 import time
+
+
+def _configure_v4l2_low_latency(index, pipeline: str | None) -> None:
+    """Disable indoor FPS-halving auto-exposure priority (`exposure_dynamic_framerate=0`) on Linux UVC webcams."""
+    if not sys.platform.startswith('linux'):
+        return
+    v4l2_ctl = shutil.which('v4l2-ctl')
+    if not v4l2_ctl:
+        return
+    dev_node: str | None = None
+    if pipeline:
+        m = re.search(r'device=(/dev/video\d+)', pipeline)
+        if m:
+            dev_node = m.group(1)
+    elif isinstance(index, int) and index >= 0:
+        dev_node = f'/dev/video{index}'
+    elif isinstance(index, str) and index.startswith('/dev/video'):
+        dev_node = index
+    if not dev_node or not Path(dev_node).exists():
+        return
+    for ctrl in ('exposure_dynamic_framerate=0', 'exposure_auto_priority=0'):
+        try:
+            r = subprocess.run(
+                [v4l2_ctl, '-d', dev_node, '-c', ctrl],
+                capture_output=True,
+                timeout=1.0,
+                check=False,
+            )
+            if r.returncode == 0:
+                break
+        except (OSError, subprocess.SubprocessError):
+            break
 
 
 class LatestCamera:
@@ -12,6 +48,7 @@ class LatestCamera:
 
     def __init__(self, cv2, index, *, fps=30, pipeline=None, width=640, height=480, fourcc=None):
         self.cv2 = cv2
+        _configure_v4l2_low_latency(index, pipeline)
         if pipeline:
             self.cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
         elif sys.platform == 'darwin':
@@ -32,7 +69,7 @@ class LatestCamera:
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
             if fps:
                 self.cap.set(cv2.CAP_PROP_FPS, fps)
-            self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.negotiated_width = self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)
         self.negotiated_height = self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
         self.negotiated_fps = self.cap.get(cv2.CAP_PROP_FPS)

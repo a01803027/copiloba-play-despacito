@@ -25,8 +25,9 @@ def load_extended_styles() -> dict[str, StyleBlueprint]:
     merged = dict(REGISTRY.styles)
     if BAND_PRESETS_DIR.is_dir():
         for p in sorted(BAND_PRESETS_DIR.glob('*.json')):
-            bp = load_style_json(p)
-            merged[bp.key] = bp
+            if not p.name.startswith('.'):
+                bp = load_style_json(p)
+                merged[bp.key] = bp
     return dict(sorted(merged.items(), key=lambda kv: (kv[1].order, kv[0])))
 
 

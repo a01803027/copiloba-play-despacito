@@ -19,6 +19,7 @@ from collections import deque
 from dataclasses import dataclass
 import math
 import random
+import sys
 from .arrangement import PhraseSequencer, SectionController, strum_chord_schedule
 from .features import Features, clamp
 from .moves import is_custom_move
@@ -31,7 +32,8 @@ from .styles import REGISTRY, STYLE_ORDER, STYLES, StyleBlueprint, get_style
 RATE = 48000
 RISER_MIDI = 120  # Dedicated warm Atmospheric Shimmer Swell voice in C++20 DSP (limb 1)
 KICK_MIN_GAP_FRAMES = int(RATE * 0.19)  # 190 ms arbitration prevents double-flammed kick flooding
-MOVE_HIT_CUSHION_FRAMES = 160           # 3.3 ms immediate response (>128-frame DSP block, zero late cmds)
+# 3.3 ms on 128-frame macOS CoreAudio; 6.6 ms (320 samples > 256-frame ALSA period) on Linux/STM32 for zero late cmds.
+MOVE_HIT_CUSHION_FRAMES = 320 if sys.platform.startswith('linux') else 160
 SCALE = (0, 2, 3, 5, 7, 8, 10)
 PROGRESSION = (0, 5, 3, 4)
 
@@ -412,17 +414,16 @@ class Composer:
 
         for mv in features.moves:
             if mv.kind == 'LIGHT_PUNCH':
-                # Non-exaggerated Jab -> subtle, beat-quantized pocket percussion accent ONLY (no loud synth stab!).
-                q_jab = quantize_gesture_frame(frame, self.next_frame, interval, early_window_ms=75.0)
+                # Non-exaggerated Jab -> immediate pocket percussion accent (zero grid-wait lag, no loud synth stab!).
                 if mv.side == 'right':
                     hat_midi = 46 if features.right_height >= 0.65 else 42
-                    events.append(Event(3, 0, hat_midi, clamp(0.32 + 0.22 * mv.intensity, 0.30, 0.52), q_jab))
+                    events.append(Event(3, 0, hat_midi, clamp(0.34 + 0.24 * mv.intensity, 0.32, 0.56), hit_frame))
                 else:
                     sub_tap = max(28, min(52, degree_to_midi(self.chord_degree, max(28, p.base_midi - 12), p.scale)))
                     events.extend((
-                        Event(3, 0, 38, clamp(0.24 + 0.16 * mv.intensity, 0.22, 0.38), q_jab),
-                        Event(2, 0, sub_tap, clamp(0.36 + 0.18 * mv.intensity, 0.34, 0.52), q_jab),
-                        Event(2, 1, sub_tap, 0.0, q_jab + int(RATE * 0.15)),
+                        Event(3, 0, 38, clamp(0.26 + 0.18 * mv.intensity, 0.24, 0.42), hit_frame),
+                        Event(2, 0, sub_tap, clamp(0.38 + 0.20 * mv.intensity, 0.36, 0.56), hit_frame),
+                        Event(2, 1, sub_tap, 0.0, hit_frame + int(RATE * 0.15)),
                     ))
 
             elif mv.kind == 'HARD_PUNCH':
@@ -465,11 +466,10 @@ class Composer:
                     ))
 
             elif mv.kind == 'OVERHEAD_DROP':
-                q_drop = quantize_gesture_frame(frame, self.next_frame, interval)
                 self.beat_active = True
                 self.strike_punch = 1.0
                 self.strike_punch_at = seconds
-                self._emit_drop_impact(q_drop, features, events)
+                self._emit_drop_impact(hit_frame, features, events)
                 drop_fired = True
 
             elif mv.kind == 'OPEN_BURST':
@@ -693,7 +693,7 @@ class Composer:
 
         # --- SEQUENCER CLOCK (Lower-Body Driven Backing Groove + Custom Multi-Bar Groove Director) ---
         while self.next_frame <= frame + lookahead:
-            target = round(self.next_frame)
+            target = max(round(self.next_frame), frame + MOVE_HIT_CUSHION_FRAMES)
             slot = self.tick % 16
             bar_idx = self.tick // 16
             self.bar_in_cycle = bar_idx % 4

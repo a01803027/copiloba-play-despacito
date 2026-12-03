@@ -38,7 +38,7 @@ class Phase4AudioAndStm32Tests(unittest.TestCase):
             self.assertGreaterEqual(b - a, KICK_MIN_GAP_FRAMES, f'Double-flammed kicks too close: {a} vs {b}')
 
     def test_move_hit_latency_is_ultra_low_and_tamed_arm_rise_resonance(self):
-        self.assertLessEqual(MOVE_HIT_CUSHION_FRAMES, 192)  # <= 4 ms scheduling cushion
+        self.assertLessEqual(MOVE_HIT_CUSHION_FRAMES, 320)  # <= 3.3ms (macOS 128f) / <= 6.6ms (Linux 256f)
         brain = Composer(seed=7, genre='synthwave')
         brain.update(Features(energy=0.5), 0, 0.0)
 
@@ -329,13 +329,17 @@ class Phase4AudioAndStm32Tests(unittest.TestCase):
             punches.extend(m for m in f.moves if m.kind == 'HARD_PUNCH' and m.side == 'right')
         self.assertGreaterEqual(len(punches), 1)
 
-        # Verify static_affine quantized INT8 output also decodes normalized [0..1] YOLOv8 tensors cleanly.
+        # Verify static_affine quantized INT8 output + cached layout fast-path + multi-person `process_all` (`ensemble`).
         net_int8 = _FakeYoloPoseStaiNet(anchor_first=False, pixel_coords=False, quantized_out=True)
         tracker_int8 = StaiMpuPoseTracker('yolov8n_256_int8.nb', network_override=net_int8)
         pts_int8 = tracker_int8.process(frame_480p, 0.5)
         self.assertIsNotNone(pts_int8)
+        self.assertEqual(tracker_int8._yolo_layout, 'ch_first')
         self.assertAlmostEqual(pts_int8[0][0], 0.50, places=1)
         self.assertAlmostEqual(pts_int8[0][1], 0.20, places=1)
+        multi_poses = tracker_int8.process_all(frame_480p, 0.53)
+        self.assertEqual(len(multi_poses), 2)
+        self.assertAlmostEqual(multi_poses[0][0][0], 0.50, places=1)
 
 
 if __name__ == '__main__':
