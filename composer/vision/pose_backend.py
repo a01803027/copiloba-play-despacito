@@ -614,8 +614,7 @@ class TfliteMoveNetPoseTracker:
             except ImportError:
                 continue
         if interpreter_cls is None:
-            import tensorflow as tf
-            interpreter_cls = tf.lite.Interpreter
+            raise ImportError('Install ai-edge-litert or tflite-runtime for CPU pose inference')
 
         self._interp = interpreter_cls(model_path=str(self.model_path))
         self._interp.allocate_tensors()

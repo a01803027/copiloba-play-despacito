@@ -82,10 +82,10 @@ al escribir. La referencia oficial es [Homebrew Installation](https://docs.brew.
 No necesitas reinstalarlo si el comando anterior ya mostró una versión.
 
 ```sh
-/opt/homebrew/bin/brew install cmake python@3.14
+/opt/homebrew/bin/brew install cmake python@3.13
 ```
 
-Instala CMake y Python 3.14. CMake organiza la compilación; se usa Python 3.14
+Instala CMake y Python 3.13. CMake organiza la compilación; se usa Python 3.13
 con MediaPipe Tasks API (1.2+) y los modelos `.task` en `models/`. Si Homebrew
 indica que ya están instalados, continúa.
 
@@ -95,7 +95,7 @@ Un entorno es una carpeta con las bibliotecas de esta aplicación. Así no se
 mezclan con otros proyectos. Se usa `.venv-mac`; no se reemplaza `.venv`.
 
 ```sh
-/opt/homebrew/bin/python3.14 -m venv .venv-mac
+/opt/homebrew/bin/python3.13 -m venv .venv-mac
 ```
 
 Crea el entorno. Si esta integración ya dejó `.venv-mac` preparado, puedes
@@ -112,7 +112,7 @@ corresponden al proyecto. Cada pestaña nueva necesita su propia activación.
 python --version
 ```
 
-Debe mostrar Python **3.14.x**.
+Debe mostrar Python **3.13.x**.
 
 ```sh
 python -m pip install -r requirements-mac.txt
@@ -457,3 +457,16 @@ en modo mock, cámara o vídeo. No necesitas saber interpretar el error.
 
 La guía usa un entorno virtual según la [documentación de Python](https://docs.python.org/3/library/venv.html)
 y el backend CoreAudio descrito por [miniaudio](https://miniaud.io/docs/manual/).
+
+## Pruebas de la integración
+
+Con el motor compilado, ejecuta una sesión sintética y escucha el archivo generado:
+
+```sh
+python -m composer.app --mode mock --play-mode band --launch-engine --offline-audio --no-window --seconds 5 --record artifacts/band.wav
+ctest --test-dir realtime/build-mac --output-on-failure
+```
+
+Usa `composer.performance` para remezclar cuatro WAV alineados al mismo BPM.
+Con `CV_DAW_WITH_RUBBERBAND=OFF`, usa stems a tempo fijo. La demo histórica
+de Mili requiere sus dependencias opcionales por separado.

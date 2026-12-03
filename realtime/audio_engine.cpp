@@ -24,6 +24,7 @@
 #include "stem_worker.hpp"
 #include "wav_writer.hpp"
 
+#include <charconv>
 #include <csignal>
 #include <cstdlib>
 #include <cstring>
@@ -253,6 +254,24 @@ struct LiveTap {
     }
 };
 
+#ifdef __linux__
+struct LinuxAudio {
+    int cpu = 1;
+    int priority = 90;
+    bool lock_memory = false;
+};
+
+int bounded_integer(std::string_view input, int minimum, int maximum) {
+    int value = 0;
+    const auto end = input.data() + input.size();
+    const auto [parsed, error] = std::from_chars(input.data(), end, value);
+    if (error != std::errc{} || parsed != end || value < minimum || value > maximum) {
+        throw std::runtime_error("Valor fuera de rango: " + std::string(input));
+    }
+    return value;
+}
+#endif
+
 struct Runtime {
     AudioEngine* engine = nullptr;
     SharedMemory* shared = nullptr;
@@ -261,6 +280,14 @@ struct Runtime {
     std::atomic<int> backend_error{0};
     bool profile = false;
     bool strict_rt = false;
+#ifdef __linux__
+    LinuxAudio linux_audio;
+    ma_snd_pcm_writei_proc original_write = nullptr;
+    ma_snd_pcm_poll_descriptors_revents_proc original_poll = nullptr;
+    ma_snd_pcm_state_proc pcm_state = nullptr;
+#endif
+    uint64_t tick_frequency = 0;
+    uint64_t render_over_budget = 0;
     uint64_t calls = 0;
     uint64_t sum_ticks = 0;
     uint64_t max_ticks = 0;
@@ -272,7 +299,7 @@ void data_callback(ma_device* device, void* output, const void*, ma_uint32 frame
     flush_subnormals();
     const auto begin = runtime.profile ? hardware_ticks() : 0;
 
-    // Fixed 128 requested; defensive chunking never writes outside miniaudio's buffer.
+    // Render in DSP-sized chunks within the device-provided buffer.
     auto* out = static_cast<float*>(output);
     for (ma_uint32 offset = 0; offset < frames; offset += block_frames) {
         runtime.engine->processBlock(out + 2 * offset, std::min(block_frames, frames - offset));
@@ -289,6 +316,9 @@ void data_callback(ma_device* device, void* output, const void*, ma_uint32 frame
     if (runtime.profile) {
         uint64_t elapsed = hardware_ticks() - begin;
         ++runtime.calls;
+        if (runtime.tick_frequency && elapsed > frames * runtime.tick_frequency / sample_rate) {
+            ++runtime.render_over_budget;
+        }
         runtime.sum_ticks += elapsed;
         runtime.max_ticks = std::max(runtime.max_ticks, elapsed);
         auto& t = runtime.shared->telemetry;
@@ -301,7 +331,7 @@ void data_callback(ma_device* device, void* output, const void*, ma_uint32 frame
 #ifdef __linux__
 ma_result start_backend(ma_device* device) {
     auto& r = *static_cast<Runtime*>(device->pUserData);
-    int error = initialize_audio_thread();
+    int error = initialize_audio_thread(r.linux_audio.cpu, r.linux_audio.priority);
     r.startup_error.store(error, std::memory_order_release);
     if (error && r.strict_rt) {
         return MA_ERROR;
@@ -314,14 +344,40 @@ ma_result start_backend(ma_device* device) {
 Runtime* active_runtime = nullptr;  // Set before start; cleared after device stop.
 
 int fail_recovery(ma_snd_pcm_t*, int error, int) {
-    if (active_runtime) {
-        auto& t = active_runtime->shared->telemetry;
-        if (error == -EPIPE) {
-            t.xruns.store(t.xruns.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
-        }
-        active_runtime->backend_error.store(error, std::memory_order_release);
-    }
     return error;
+}
+
+void record_alsa_error(Runtime& runtime, int error) {
+    int expected = 0;
+    if (runtime.backend_error.compare_exchange_strong(expected, error, std::memory_order_acq_rel)
+        && error == -EPIPE) {
+        runtime.shared->telemetry.xruns.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+ma_snd_pcm_sframes_t checked_write(ma_snd_pcm_t* pcm, const void* buffer, ma_snd_pcm_uframes_t frames) {
+    auto& runtime = *active_runtime;
+    auto result = runtime.original_write(pcm, buffer, frames);
+    if (result == -EINTR) {
+        return -EAGAIN;
+    }
+    if (result < 0 && result != -EAGAIN) {
+        record_alsa_error(runtime, int(result));
+    }
+    return result;
+}
+
+int checked_poll(ma_snd_pcm_t* pcm, pollfd* descriptors, unsigned count, unsigned short* events) {
+    auto& runtime = *active_runtime;
+    int result = runtime.original_poll(pcm, descriptors, count, events);
+    if (result >= 0 && (*events & (POLLERR | POLLHUP | POLLNVAL))) {
+        const auto state = runtime.pcm_state(pcm);
+        result = state == MA_SND_PCM_STATE_XRUN ? -EPIPE : -EIO;
+    }
+    if (result < 0) {
+        record_alsa_error(runtime, result);
+    }
+    return result;
 }
 #endif
 
@@ -378,6 +434,9 @@ int main(int argc, char** argv) {
         unsigned offline_blocks = 0;
         unsigned period_frames = block_frames;
         unsigned alsa_periods = 2;
+#ifdef __linux__
+        LinuxAudio linux_audio;
+#endif
 
         for (int i = 1; i < argc; ++i) {
             std::string option = argv[i];
@@ -415,6 +474,18 @@ int main(int argc, char** argv) {
                 }
             } else if (option == "--stretch-stems") {
                 stretch_stems = true;
+#ifdef __linux__
+            } else if (option == "--period" && i + 1 < argc) {
+                period_frames = bounded_integer(argv[++i], 32, 4096);
+            } else if (option == "--periods" && i + 1 < argc) {
+                alsa_periods = bounded_integer(argv[++i], 2, 16);
+            } else if (option == "--audio-cpu" && i + 1 < argc) {
+                linux_audio.cpu = bounded_integer(argv[++i], 0, CPU_SETSIZE - 1);
+            } else if (option == "--fifo-priority" && i + 1 < argc) {
+                linux_audio.priority = bounded_integer(argv[++i], 1, 99);
+            } else if (option == "--mlock") {
+                linux_audio.lock_memory = true;
+#endif
             } else if (option == "--demo") {
                 demo = true;
             } else if (option == "--profile") {
@@ -551,6 +622,9 @@ int main(int argc, char** argv) {
         ma_backend backend = ma_backend_alsa;
 #endif
         auto context_config = ma_context_config_init();
+#ifdef __linux__
+        context_config.threadPriority = ma_thread_priority_normal;
+#endif
         if (ma_context_init(&backend, 1, &context_config, &context.value) != MA_SUCCESS) {
             throw std::runtime_error("Audio context initialization failed");
         }
@@ -568,14 +642,15 @@ int main(int argc, char** argv) {
             live_tap->start(live_record_path);
             runtime.tap = live_tap.get();
         }
-        shared.telemetry.counter_frequency.store(hardware_frequency());
+        runtime.tick_frequency = hardware_frequency();
+        shared.telemetry.counter_frequency.store(runtime.tick_frequency);
 
         auto config = ma_device_config_init(ma_device_type_playback);
 #ifdef __linux__
         ma_device_id id{};
         const char* dev_name = alsa_device ? alsa_device : (strict_alsa ? "hw:0,0" : "default");
-        if (std::strlen(dev_name) >= sizeof(id.alsa)) {
-            throw std::runtime_error("ALSA device name too long");
+        if (!*dev_name || std::strlen(dev_name) >= sizeof(id.alsa)) {
+            throw std::runtime_error("ALSA device name is empty or too long");
         }
         std::strcpy(id.alsa, dev_name);
         config.playback.pDeviceID = &id;
@@ -593,6 +668,9 @@ int main(int argc, char** argv) {
         config.sampleRate = sample_rate;
         config.periodSizeInFrames = period_frames;
         config.periods = alsa_periods;
+#ifdef __linux__
+        config.noFixedSizedCallback = MA_TRUE;
+#endif
         config.performanceProfile = ma_performance_profile_low_latency;
         config.dataCallback = data_callback;
         config.pUserData = &runtime;
@@ -614,6 +692,15 @@ int main(int argc, char** argv) {
                 || playback.internalPeriodSizeInFrames != period_frames
                 || playback.internalPeriods != alsa_periods)) {
             throw std::runtime_error("ALSA negotiated incompatible geometry");
+        }
+        runtime.linux_audio = linux_audio;
+        if (strict_alsa || performance) {
+            runtime.original_write = reinterpret_cast<ma_snd_pcm_writei_proc>(context.value.alsa.snd_pcm_writei);
+            runtime.original_poll = reinterpret_cast<ma_snd_pcm_poll_descriptors_revents_proc>(
+                context.value.alsa.snd_pcm_poll_descriptors_revents);
+            runtime.pcm_state = reinterpret_cast<ma_snd_pcm_state_proc>(context.value.alsa.snd_pcm_state);
+            context.value.alsa.snd_pcm_poll_descriptors_revents = reinterpret_cast<ma_proc>(checked_poll);
+            context.value.alsa.snd_pcm_writei = reinterpret_cast<ma_proc>(checked_write);
         }
         runtime.original_start = context.value.callbacks.onDeviceStart;
         context.value.callbacks.onDeviceStart = start_backend;
@@ -639,9 +726,9 @@ int main(int argc, char** argv) {
 
 #ifdef __linux__
         Unlock memory;
-        int error = lock_process_memory();
+        const int error = lock_process_memory();
         if (error) {
-            if (strict_rt) {
+            if (strict_rt || linux_audio.lock_memory) {
                 throw std::runtime_error(std::string("mlockall: ") + std::strerror(error));
             }
             std::cerr << "warning: mlockall skipped (" << std::strerror(error)
@@ -665,11 +752,16 @@ int main(int argc, char** argv) {
         }
 #endif
 
+        shared.header.ready.store(1, std::memory_order_release);
         std::cout << "audio-ready backend=" << (backend == ma_backend_coreaudio ? "CoreAudio" : "ALSA")
                   << " rate=" << device.value.sampleRate
                   << " callback_frames=" << period_frames
-                  << " voices_per_limb=" << voices_per_limb << std::endl;
-        shared.header.ready.store(1, std::memory_order_release);
+                  << " voices_per_limb=" << voices_per_limb
+                  << " device_rate=" << device.value.playback.internalSampleRate
+                  << " device_channels=" << device.value.playback.internalChannels
+                  << " device_format=" << ma_get_format_name(device.value.playback.internalFormat)
+                  << " period_frames=" << device.value.playback.internalPeriodSizeInFrames
+                  << " periods=" << device.value.playback.internalPeriods << std::endl;
 
         auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(int64_t(seconds * 1000));
         while (running
@@ -703,7 +795,8 @@ int main(int argc, char** argv) {
         if (profile && t.counter_frequency.load() && runtime.calls) {
             std::cout << "callback_mean_us=" << (1e6 * runtime.sum_ticks / t.counter_frequency.load() / runtime.calls)
                       << " callback_max_us=" << (1e6 * runtime.max_ticks / t.counter_frequency.load())
-                      << " callback_count=" << runtime.calls << std::endl;
+                      << " callback_count=" << runtime.calls
+                      << " render_over_budget=" << runtime.render_over_budget << std::endl;
         }
         std::cout << "frames=" << t.total_samples_rendered.load()
                   << " consumed=" << t.commands_consumed.load()
@@ -713,7 +806,13 @@ int main(int argc, char** argv) {
                   << " pending_full=" << t.scheduler_overflows.load()
                   << " stem_starved=" << t.stem_starved_frames.load() << '\n';
 
-        return (unexpected_stop || runtime.backend_error.load() || (worker && worker->failed())) ? 2 : 0;
+        const int backend_error = runtime.backend_error.load();
+        if (backend_error) {
+            std::cerr << "ALSA: " << std::strerror(-backend_error) << '\n';
+        } else if (unexpected_stop) {
+            std::cerr << "El dispositivo de audio se detuvo\n";
+        }
+        return (unexpected_stop || backend_error || (worker && worker->failed())) ? 2 : 0;
 #endif
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

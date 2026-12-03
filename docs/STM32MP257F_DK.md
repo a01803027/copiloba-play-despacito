@@ -214,3 +214,18 @@ python3 -m composer.app \
 | Low NPU pose detection rate in dim room | Improve frontal lighting or lower `min_valid_score` in `StaiMpuPoseTracker` (default `0.28`). |
 | Audio underruns (`xruns > 0`) | Use `--period-frames 256 --alsa-periods 3`, verify Core 1 `SCHED_FIFO` limits, and confirm `CV_DAW_VOICES_PER_LIMB=8` in the `audio-ready` startup line. |
 | BLE shirt `CV-DAW-SHIRT` not found | Run `bluetoothctl power on` and `bluetoothctl scan le` to confirm `CV-DAW-SHIRT` is advertising; if `hci0` is down on STM32MP257F-DK, run `rfkill unblock bluetooth && hciconfig hci0 up`. |
+
+## Remezcla y verificación de despliegue
+
+La ruta generativa `composer.app` y la sesión de remezcla `composer.performance`
+comparten el adaptador de pose y el mismo motor C++20. Arranca una sesión a la vez.
+Los paquetes de ejecución son Python, NumPy, OpenCV y `stai_mpu` para la NPU.
+LiteRT o `tflite-runtime` se necesitan únicamente para la ruta TFLite por CPU.
+
+```sh
+sh tools/run-stm32.sh --pose-backend stai-npu --npu-model /ruta/al/modelo.nb --device /dev/videoN --offline-audio --seconds 20 --metrics artifacts/percepcion.json
+```
+
+Consulta [STM32_SETUP.md](../STM32_SETUP.md) para inventariar el PCM, probar ALSA
+y revisar la geometría y los xruns. El entorno macOS solo probó el backend
+mediante datos simulados.

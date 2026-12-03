@@ -1,8 +1,17 @@
 # Arquitectura integrada del CV-DAW
 
+## Rutas de ejecución
+
+`python -m composer.app` abre el instrumento generativo. Un trabajador de
+visión entrega la última pose al bucle musical de 60 Hz. La cinemática 2D
+alimenta el reconocimiento de gestos, el árbitro de movimientos y el compositor.
+El enrutador aplica el modo band, limbs o air antes de publicar los eventos.
+Los cuatro buses, los controles y la rejilla de audio pasan por la memoria
+compartida POSIX ABI v3 de 4544 bytes.
+
 ## Instrumento de cuatro extremidades y remezcla
 
-`python -m composer.performance` inicia la ruta principal en modo cámara.
+`python -m composer.performance` inicia la sesión dedicada a golpes, bucles y remezcla en modo cámara.
 También acepta vídeo o señal sintética para repetir pruebas.
 
 ```mermaid
@@ -31,12 +40,12 @@ flowchart LR
   analizar 30 muestras de velocidad y 180 de altura de cadera. Las
   probabilidades proceden del modelo opcional o de reglas deterministas.
 - `MusicalBrain` genera `AudioCommand` y `ControlFrame`. Un productor
-  transmite eventos discretos al SPSC y controles atómicos por canal.
+  transmite eventos discretos al SPSC y controles protegidos por SeqLock.
   El motor lee los controles por bloque. Los cuatro stems prealineados
   comparten cursor en tempo fijo, pasan por el FIFO existente y mantienen
   las ganancias suavizadas. El looper de instrumentos repite los golpes
   grabados en 32 semicorcheas. Cada stem repite su archivo completo.
-- El ABI 3 mantiene los comandos de 16 bytes. Añade un flag de grabación en
+- El ABI v3 usa comandos de 16 bytes. Incluye un flag de grabación en
   el pulso anterior y la métrica 13, que empaqueta el siguiente frame de
   rejilla y la distancia en muestras desde el anterior. El motor fija el
   siguiente tramo de tempo en cada tick. Python lee el contador renderizado
@@ -55,14 +64,15 @@ La ruta Mac usa AVFoundation con la webcam integrada. Su frecuencia y
 exposición dependen del dispositivo. El tiempo Python se toma al recibir la
 imagen, por lo que no identifica el inicio de exposición.
 
-Para OpenSTLinux, usa Python 3.10 o posterior con NumPy y MediaPipe Solutions
-para el fallback de CPU. Compila `realtime/` con el SDK y
+Para OpenSTLinux, usa Python 3 con NumPy, OpenCV y el runtime STAI de la imagen.
+Ambas rutas aceptan el backend compartido `--pose-backend stai-npu --npu-model RUTA`.
+Para inferencia TFLite por CPU se necesita LiteRT o tflite-runtime. Compila `realtime/` con el SDK y
 `CV_DAW_CORTEX_A35=ON`. El DSP puede usar ALSA y el motor y el puente deben
 pertenecer al mismo build. El modo de grabación offline evita el dispositivo.
 
 `--pose-model MODELO.tflite --pose-delegate BIBLIOTECA.so` admite un grafo
 completo con entrada RGB NHWC `[1,H,W,3]` en [0,1] y salidas
-`[1,33,4]`, `[1,2,21,3]` y `[1,2]`. Las manos van en orden izquierda,
+`[1,33,4]`, `[1,2,21,3]` y `[1,2]`. En ese adaptador histórico, las manos van en orden izquierda,
 derecha anatómicas y las puntuaciones de presencia usan el umbral 0.5.
 El grafo debe incluir la detección y entregar coordenadas relativas al
 cuadro de entrada. También se admite `--pose-backend MODULO` con el contrato
@@ -218,10 +228,10 @@ Esta política prioriza continuidad musical en Mac y **no demuestra <35 ms**.
 
 | macOS | OpenSTLinux STM32 |
 | --- | --- |
-| miniaudio `ma_backend_coreaudio`, salida predeterminada | miniaudio `ma_backend_alsa`, `hw:0,0` |
-| Sin pedir SCHED_FIFO ni fijar CPU 1 | Afinidad, FIFO 90 y mlockall en inicialización Linux |
+| miniaudio `ma_backend_coreaudio`, salida predeterminada | miniaudio `ma_backend_alsa`, PCM seleccionado tras inventario |
+| Sin pedir SCHED_FIFO ni fijar CPU 1 | Afinidad, FIFO y mlockall opcionales en inicialización Linux |
 | Apple Silicon: FTZ y NEON disponibles | Cortex-A35: FTZ y NEON; opción específica de compilación |
-| 48 kHz estéreo float en callback; CoreAudio puede adaptar dispositivo | Se verifica geometría nativa ALSA 128 frames / dos periodos |
+| 48 kHz estéreo float en callback; CoreAudio puede adaptar dispositivo | 48 kHz estéreo comprobados al abrir ALSA. Se solicitan 128 frames y dos períodos y se informa la geometría efectiva. |
 | Validación funcional y mediciones estadísticas | Requiere medición de WCET, IRQ, prioridades, fallos de página y XRUNs |
 
 Dentro de `processBlock()` no hay asignaciones, locks, archivos, consola ni llamadas

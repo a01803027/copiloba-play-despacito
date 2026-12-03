@@ -1,6 +1,9 @@
 # CV-DAW — Instrumento Musical Controlado por el Cuerpo
 
 Sistema generativo interactivo en tiempo real que traduce el movimiento corporal (MediaPipe Pose Tasks 1.2+ en Python 3.13) en música polifónica mediante un motor DSP C++20 conectado por memoria compartida sin bloqueos (`/cv_daw_shm`).
+
+[Guía de despliegue en STM32MP257F-DK](docs/STM32MP257F_DK.md)
+
 En macOS reproduce por **CoreAudio**; en Linux ARM64 (Raspberry Pi 5 / STM32) usa **ALSA**.
 
 **Guía Multi-Agente / Ramas: [AGENTS.md](AGENTS.md) · Empieza por [MAC_SETUP.md](MAC_SETUP.md) · Capacidades: [docs/CAPABILITIES.md](docs/CAPABILITIES.md) · Guía del Moves Lab y ML: [docs/MOVES_LAB_GUIDE.md](docs/MOVES_LAB_GUIDE.md) · Guía STM32MP257F-DK: [docs/STM32MP257F_DK.md](docs/STM32MP257F_DK.md) · Playera LED ESP32: [wearable_esp32/README.md](wearable_esp32/README.md).**

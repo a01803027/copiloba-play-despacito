@@ -10,22 +10,31 @@ import time
 class LatestCamera:
     """Drops stale camera frames so MediaPipe always sees the freshest frame."""
 
-    def __init__(self, cv2, index, *, fps=30, pipeline=None):
+    def __init__(self, cv2, index, *, fps=30, pipeline=None, width=640, height=480, fourcc=None):
         self.cv2 = cv2
         if pipeline:
             self.cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
         elif sys.platform == 'darwin':
             self.cap = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+        elif sys.platform == 'linux':
+            self.cap = cv2.VideoCapture(index, cv2.CAP_V4L2)
         else:
             self.cap = cv2.VideoCapture(index)
         if not self.cap.isOpened():
             self.cap.release()
-            raise RuntimeError('No se pudo abrir la cámara. Revisa permisos de Cámara para Terminal y cierra otras apps.')
+            hint = ('Revisa permisos de Cámara para Terminal y cierra otras apps.'
+                    if sys.platform == 'darwin' else 'Revisa el dispositivo, permisos y backend de OpenCV.')
+            raise RuntimeError(f'No se pudo abrir la cámara. {hint}')
         if not pipeline:
-            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-            self.cap.set(cv2.CAP_PROP_FPS, fps)
+            if fourcc:
+                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+            self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            if fps:
+                self.cap.set(cv2.CAP_PROP_FPS, fps)
             self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        self.negotiated_width = self.cap.get(cv2.CAP_PROP_FRAME_WIDTH)
+        self.negotiated_height = self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
         self.negotiated_fps = self.cap.get(cv2.CAP_PROP_FPS)
         self.frames = queue.Queue(maxsize=1)
         self.stop = threading.Event()

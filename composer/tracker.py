@@ -68,7 +68,7 @@ class PoseTracker:
         self._last_ts_ms = -1
         self._connections = [
             (c.start, c.end)
-            for c in getattr(vision.PoseLandmarksConnections, 'POSE_LANDMARKS', ())
+            for c in getattr(getattr(vision, 'PoseLandmarksConnections', None), 'POSE_LANDMARKS', ())
         ] or list(DEFAULT_CONNECTIONS)
 
     def process(self, image_bgr, timestamp_s: float) -> Optional[list[tuple[float, float, float, float]]]:
@@ -82,7 +82,9 @@ class PoseTracker:
             new_h = max(1, int(round(h * (new_w / float(w)))))
             src = cv2.resize(image_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
 
-        rgb = cv2.cvtColor(src, cv2.COLOR_BGR2RGB)
+        return self.process_rgb(cv2.cvtColor(src, cv2.COLOR_BGR2RGB), timestamp_s)
+
+    def process_rgb(self, rgb, timestamp_s: float):
         mp_image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
         ts_ms = int(timestamp_s * 1000)
         if ts_ms <= self._last_ts_ms:
