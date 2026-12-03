@@ -1,7 +1,7 @@
 # STM32MP257F-DK Complete Deployment Guide (OpenSTLinux 6.6 Scarthgap)
 
 This guide takes you step-by-step from a fresh **STM32MP257F-DK running OpenSTLinux 6.6 (Yocto Scarthgap)** to running the full CV-DAW pipeline:
-- **VeriSilicon NPU (1.35 TOPS)** → **MoveNet Lightning INT8** (`X-LINUX-AI` / `stai_mpu`) at 25–40+ FPS
+- **VeriSilicon NPU (1.35 TOPS)** → **YOLOv8n-Pose INT8 (`256×256` → `56×1344`) & MoveNet INT8** (`X-LINUX-AI` / `stai_mpu`, auto-detected!) at 25–40+ FPS
 - **Cortex-A35 Core 0** → GStreamer camera + Tier 0 Anti-Wiggle `PoseSanitizer` + Tier 1 Kinematics + Tier 2 Pure-NumPy TCN (`models/dance_tcn.npz`, `~1 ms`, zero TensorFlow on board!) + Python Composer
 - **Cortex-A35 Core 1 (`SCHED_FIFO`)** → Lock-free C++20 ALSA Studio DSP Engine (`realtime/build/cv-daw-engine`)
 
@@ -209,7 +209,8 @@ python3 -m composer.app \
 | :--- | :--- |
 | `Audio device initialization failed` | Run `aplay -l`, then pass `--alsa-device plughw:<card>,<dev> --period-frames 256 --alsa-periods 3`. Never use raw `hw:0,0` unless your codec natively supports `FLOAT_LE`. |
 | `No STAI NPU pose model found` | Run `find /usr/local -name "*.nb" -o -name "*.tflite"` and pass the exact file with `--npu-model <path>`. |
-| Camera won't open with `--camera 0` | Check `ls /dev/video*` (STM32 DCMIPP/CSI pipelines often live on `/dev/video0` or `/dev/video1` and require `--gstreamer "v4l2src device=/dev/videoX ! ... ! appsink drop=true max-buffers=1"`). |
-| Low MoveNet detection rate in dim room | Improve frontal lighting or lower `min_valid_score` in `StaiMpuPoseTracker` (default `0.28`). |
+| Camera won't open with `--camera 0` / USB webcam shows 2 `/dev/video*` nodes | Run `v4l2-ctl --list-devices`. On STM32MP257F-DK, `/dev/video0..6` are DCMIPP/VDEC/VENC hardware nodes, so a USB webcam (e.g. Logitech C920) lands on `/dev/video7` + `/dev/video8` (use the **first** node `/dev/video7` in `--gstreamer`; `/dev/video8` is UVC metadata only). |
+| Playing audio to a **Bluetooth A2DP speaker** (`bluetoothctl connect ...`) | Do **not** pass `plughw:0,0` (wired codec). Pass `--alsa-device default --period-frames 256 --alsa-periods 4` so ALSA routes through PipeWire/PulseAudio to the connected Bluetooth speaker. |
+| Low NPU pose detection rate in dim room | Improve frontal lighting or lower `min_valid_score` in `StaiMpuPoseTracker` (default `0.28`). |
 | Audio underruns (`xruns > 0`) | Use `--period-frames 256 --alsa-periods 3`, verify Core 1 `SCHED_FIFO` limits, and confirm `CV_DAW_VOICES_PER_LIMB=8` in the `audio-ready` startup line. |
 | BLE shirt `CV-DAW-SHIRT` not found | Run `bluetoothctl power on` and `bluetoothctl scan le` to confirm `CV-DAW-SHIRT` is advertising; if `hci0` is down on STM32MP257F-DK, run `rfkill unblock bluetooth && hciconfig hci0 up`. |

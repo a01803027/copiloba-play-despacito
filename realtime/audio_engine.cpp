@@ -96,22 +96,22 @@ struct Assets {
         double hat_lp = 0.0;
         double click_lp = 0.0;
 
-        // Per-genre acoustic drum parameters:
+        // Per-genre studio drum parameters (punchy, full-bodied transient weight across all 6 kits):
         //   0: House 909, 1: Lo-Fi Boom-Bap, 2: Latin/Afro,
-        //   3: 80s Synthwave, 4: Liquid DnB, 5: Organic Ambient
-        constexpr double k_lo[6]   = { 46.0,  45.0,  50.0,  52.0,  56.0, 44.0};
-        constexpr double k_hi[6]   = {125.0,  85.0,  90.0, 130.0, 145.0, 60.0};
-        constexpr double k_dec[6]  = { 14.5,  12.0,  15.0,  13.0,  22.0, 10.0};
-        constexpr double k_drv[6]  = { 1.45,  1.25,  1.20,  1.50,  1.55, 1.05};
-        constexpr double s_f[6]    = {185.0, 175.0, 420.0, 210.0, 235.0, 520.0};
-        constexpr double s_dec[6]  = { 22.0,  26.0,  32.0,  11.0,  28.0, 24.0};
-        constexpr double s_lp_a[6] = { 0.42,  0.28,  0.34,  0.46,  0.48, 0.22};
-        constexpr double h_dec[6]  = { 46.0,  38.0,  55.0,  44.0,  58.0, 26.0};
-        constexpr double h_lp_a[6] = { 0.48,  0.30,  0.40,  0.50,  0.52, 0.26};
+        //   3: 80s Synthwave, 4: Liquid DnB, 5: Warm Acoustic Maple Kit
+        constexpr double k_lo[6]   = { 48.0,  47.0,  52.0,  52.0,  56.0, 48.0};
+        constexpr double k_hi[6]   = {145.0, 105.0, 110.0, 150.0, 160.0, 115.0};
+        constexpr double k_dec[6]  = { 13.0,  11.5,  14.0,  12.0,  19.0, 12.5};
+        constexpr double k_drv[6]  = { 1.85,  1.65,  1.60,  1.90,  1.95, 1.65};
+        constexpr double s_f[6]    = {190.0, 180.0, 380.0, 210.0, 235.0, 195.0};
+        constexpr double s_dec[6]  = { 20.0,  22.0,  28.0,  11.0,  25.0, 20.0};
+        constexpr double s_lp_a[6] = { 0.56,  0.38,  0.46,  0.58,  0.60, 0.48};
+        constexpr double h_dec[6]  = { 42.0,  36.0,  50.0,  40.0,  52.0, 38.0};
+        constexpr double h_lp_a[6] = { 0.62,  0.42,  0.52,  0.64,  0.66, 0.52};
 
         for (unsigned n = 0; n < 24000; ++n) {
             double t = double(n) / sample_rate;
-            double ramp = std::min(1.0, t / 0.0012);  // 1.2 ms click-free attack ramp
+            double ramp = std::min(1.0, t / 0.0008);  // 0.8 ms crisp transient attack ramp
 
             rng ^= rng << 13;
             rng ^= rng >> 17;
@@ -120,59 +120,57 @@ struct Assets {
 
             double prev_n = prev_noise;
             prev_noise = noise;
-            double hp1 = noise - 0.86 * prev_n;
-            click_lp += 0.34 * (hp1 - click_lp);
-            snare_hp = 0.92 * (snare_hp + noise - prev_n);
+            double hp1 = noise - 0.84 * prev_n;
+            click_lp += 0.46 * (hp1 - click_lp);
+            snare_hp = 0.90 * (snare_hp + noise - prev_n);
             snare_lp += s_lp_a[kit_id] * (snare_hp - snare_lp);
-            hat_hp = 0.68 * (hat_hp + hp1);
+            hat_hp = 0.72 * (hat_hp + hp1);
             hat_lp += h_lp_a[kit_id] * (hat_hp - hat_lp);
 
-            // Kick tailored to genre
-            kick_phase += 2.0 * std::numbers::pi * (k_lo[kit_id] + k_hi[kit_id] * std::exp(-54.0 * t)) / sample_rate;
+            // Studio Kick with chest-thumping sub body + upper-bass knock + crisp beater click
+            kick_phase += 2.0 * std::numbers::pi * (k_lo[kit_id] + k_hi[kit_id] * std::exp(-48.0 * t)) / sample_rate;
             double kick_body = std::sin(kick_phase) * std::exp(-k_dec[kit_id] * t);
-            double kick_punch = (kit_id == 5 ? 0.10 : 0.28) * std::sin(2.0 * std::numbers::pi * 115.0 * t) * std::exp(-38.0 * t);
-            double click_amt = (kit_id == 5 ? 0.06 : (kit_id == 1 ? 0.12 : 0.26));
+            double kick_punch = 0.42 * std::sin(2.0 * std::numbers::pi * 118.0 * t) * std::exp(-34.0 * t);
+            double click_amt = (kit_id == 1 ? 0.24 : 0.38);
             double kick = ramp
-                * (kit_id == 5 ? 0.58 : 0.72)
-                * std::tanh(k_drv[kit_id] * (kick_body + kick_punch + click_amt * click_lp * std::exp(-320.0 * t)));
+                * (kit_id == 5 ? 0.90 : 0.96)
+                * std::tanh(k_drv[kit_id] * (kick_body + kick_punch + click_amt * click_lp * std::exp(-260.0 * t)));
 
-            // Snare / Clap / Rimshot tailored to genre
+            // Punchy Snare / Clap / Acoustic Wood Snare tailored to genre
             double snare = 0.0;
             if (kit_id == 0) {
-                // House layered 909 clap
-                double clap_env = std::exp(-22.0 * t)
-                    + (t > 0.010 ? 0.55 * std::exp(-24.0 * (t - 0.010)) : 0.0)
-                    + (t > 0.020 ? 0.35 * std::exp(-26.0 * (t - 0.020)) : 0.0);
-                double body = 0.16 * std::sin(2.0 * std::numbers::pi * 185.0 * t) * std::exp(-20.0 * t);
-                snare = ramp * 0.70 * std::tanh(1.15 * (body + 0.68 * snare_lp * clap_env));
+                // House layered 909 snare + clap crack
+                double clap_env = std::exp(-20.0 * t)
+                    + (t > 0.010 ? 0.62 * std::exp(-22.0 * (t - 0.010)) : 0.0)
+                    + (t > 0.020 ? 0.42 * std::exp(-24.0 * (t - 0.020)) : 0.0);
+                double body = 0.34 * std::sin(2.0 * std::numbers::pi * 190.0 * t) * std::exp(-20.0 * t);
+                snare = ramp * 0.92 * std::tanh(1.45 * (body + 0.78 * snare_lp * clap_env));
             } else if (kit_id == 2) {
-                // Latin woody cross-stick rimshot / conga slap
-                double wood = (0.55 * std::sin(2.0 * std::numbers::pi * 420.0 * t)
-                             + 0.35 * std::sin(2.0 * std::numbers::pi * 880.0 * t)) * std::exp(-34.0 * t);
-                snare = ramp * 0.72 * std::tanh(1.10 * (wood + 0.28 * snare_lp * std::exp(-38.0 * t)));
+                // Latin punchy timbale / conga-snare crack
+                double wood = (0.60 * std::sin(2.0 * std::numbers::pi * 380.0 * t)
+                             + 0.40 * std::sin(2.0 * std::numbers::pi * 790.0 * t)) * std::exp(-28.0 * t);
+                snare = ramp * 0.90 * std::tanh(1.40 * (wood + 0.48 * snare_lp * std::exp(-30.0 * t)));
             } else if (kit_id == 3) {
                 // 80s Synthwave big gated snare
-                double gate = (t < 0.165) ? 1.0 : std::exp(-45.0 * (t - 0.165));
-                double body = 0.30 * std::sin(2.0 * std::numbers::pi * 210.0 * t) * std::exp(-16.0 * t);
-                snare = ramp * 0.74 * std::tanh(1.20 * (body + 0.62 * snare_lp * std::exp(-s_dec[kit_id] * t)) * gate);
+                double gate = (t < 0.175) ? 1.0 : std::exp(-45.0 * (t - 0.175));
+                double body = 0.42 * std::sin(2.0 * std::numbers::pi * 210.0 * t) * std::exp(-15.0 * t);
+                snare = ramp * 0.94 * std::tanh(1.50 * (body + 0.74 * snare_lp * std::exp(-s_dec[kit_id] * t)) * gate);
             } else if (kit_id == 5) {
-                // Ambient delicate wooden rim tap
-                double tap = (0.50 * std::sin(2.0 * std::numbers::pi * 520.0 * t)
-                            + 0.25 * std::sin(2.0 * std::numbers::pi * 1040.0 * t)) * std::exp(-26.0 * t);
-                snare = ramp * 0.42 * (tap + 0.15 * snare_lp * std::exp(-28.0 * t));
+                // Acoustic Maple Studio Snare (warm 195 Hz shell + crisp snare wires!)
+                double shell = (0.48 * std::sin(2.0 * std::numbers::pi * 195.0 * t)
+                              + 0.24 * std::sin(2.0 * std::numbers::pi * 330.0 * t)) * std::exp(-22.0 * t);
+                snare = ramp * 0.88 * std::tanh(1.42 * (shell + 0.66 * snare_lp * std::exp(-21.0 * t)));
             } else {
-                // Lo-Fi (1) dusty snare & DnB (4) crisp breakbeat crack
-                double body = (kit_id == 4 ? 0.34 : 0.26)
-                    * std::sin(2.0 * std::numbers::pi * s_f[kit_id] * t)
-                    * std::exp(-24.0 * t);
-                snare = ramp * 0.72 * std::tanh(1.20 * (body + 0.64 * snare_lp * std::exp(-s_dec[kit_id] * t)));
+                // Lo-Fi (1) fat snare & DnB (4) crisp breakbeat crack
+                double body = 0.44 * std::sin(2.0 * std::numbers::pi * s_f[kit_id] * t) * std::exp(-22.0 * t);
+                snare = ramp * 0.92 * std::tanh(1.50 * (body + 0.75 * snare_lp * std::exp(-s_dec[kit_id] * t)));
             }
 
-            // Hi-hat / Shaker tailored to genre
-            double metal = 0.42 * std::sin(2.0 * std::numbers::pi * 3420.0 * t) * std::sin(2.0 * std::numbers::pi * 4870.0 * t)
-                         + 0.32 * std::sin(2.0 * std::numbers::pi * 6410.0 * t);
-            double hat_mix = (kit_id == 2) ? (0.75 * hat_lp + 0.10 * metal) : (0.45 * hat_lp + 0.34 * metal);
-            double hat = ramp * hat_mix * std::exp(-h_dec[kit_id] * t) * (kit_id == 5 ? 0.42 : 0.62);
+            // Crisp Studio Hi-Hat / Shaker with metallic air
+            double metal = 0.48 * std::sin(2.0 * std::numbers::pi * 3620.0 * t) * std::sin(2.0 * std::numbers::pi * 5170.0 * t)
+                         + 0.38 * std::sin(2.0 * std::numbers::pi * 6810.0 * t);
+            double hat_mix = (kit_id == 2) ? (0.80 * hat_lp + 0.22 * metal) : (0.52 * hat_lp + 0.44 * metal);
+            double hat = ramp * std::tanh(1.25 * hat_mix) * std::exp(-h_dec[kit_id] * t) * 0.82;
 
             // Warm minor-9th chord stab
             double stab = ramp * (

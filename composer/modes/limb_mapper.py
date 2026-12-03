@@ -1,23 +1,30 @@
-"""Mode A — 4-Limb Instrument Mapper (`L_ARM=0, R_ARM=1, L_LEG=2, R_LEG=3`).
+"""Mode A — Harmonically Unified, High-Sensitivity 4-Limb Band (`limb_mapper.py`).
 
-Lets the player assign any real instrument (`Grand Piano`, `Nylon/Steel/Electric Guitar`,
-`Electric Slap / Upright Bass`, `Acoustic Drums`, `Latin Percussion`, `Synths`, `Christmas Bells`)
-to each of their 4 limbs independently, with **Smart Harmonic Scale Lock** so every hit/strum
-lands in-key and feels musical immediately.
+Designed from real live diagnostic telemetry so all 4 limbs (`L_ARM=0, R_ARM=1, L_LEG=2, R_LEG=3`)
+sound lush, sensitive, and effortlessly musical together:
+  - ZERO idle automatic drum spam: drums only hit when you actually move/step/stomp!
+  - High-sensitivity 8-zone harmonic gliding: gentle arm motion (`speed >= 0.55`) smoothly plays
+    arpeggios & sustained chords without needing violent jabs.
+  - Shared Extended Harmony Engine: Left Arm plays warm 4-voice sustained chords, Right Arm plays
+    consonant chord-pentatonic melodies + automatic 3rd/6th duet harmony, Left Leg anchors deep
+    sustained Bass Root/5th, and Right Leg drives punchy Studio Kick + Snare/Hat!
 """
 from __future__ import annotations
 
 import math
 from ..arrangement import strum_chord_schedule
-from ..brain import Event, KICK_MIN_GAP_FRAMES, MOVE_HIT_CUSHION_FRAMES, RATE
+from ..brain import Event, MOVE_HIT_CUSHION_FRAMES, RATE
 from ..features import Features, clamp
 from ..procedural import degree_to_midi, voice_lead
-from ..styles import StyleBlueprint
+from ..styles import ChordSpec, StyleBlueprint
 from .instruments import INSTRUMENTS, INSTRUMENT_ORDER, LIMB_RIGS, InstrumentSpec, parse_limb_assignment
+
+# Consonant chord-pentatonic scale degree offsets (eliminates harsh half-step b9 rubs against chords!).
+_CONSONANT_MELODY_DEGREES: tuple[int, ...] = (0, 2, 4, 6, 7, 9, 11, 14)
 
 
 class LimbMapperMode:
-    """Direct 4-limb playable instrument rig with velocity dynamics, vibrato & harmonic lock."""
+    """High-sensitivity, harmonically locked 4-limb band rig."""
 
     def __init__(self, style: StyleBlueprint, limb_spec: str | None = None):
         self.style = style
@@ -25,11 +32,11 @@ class LimbMapperMode:
         self.limb_keys: list[str] = list(parse_limb_assignment(limb_spec) if limb_spec else LIMB_RIGS[0].limbs)
         self.presets_dirty = True
 
+        self._prev_zone: list[int] = [-1, -1]
         self._arm_rearmed = [True, True]
         self._last_arm_hit = [-1e9, -1e9]
-        self._prev_heights = [0.5, 0.5]
+        self._leg_armed = [True, True]
         self._last_leg_hit = [-1e9, -1e9]
-        self._leg_rearmed = [True, True]
         self._last_kick_frame = -RATE
         self._prev_chord_notes: tuple[int, ...] = ()
 
@@ -37,7 +44,7 @@ class LimbMapperMode:
         self.next_frame: float | None = None
         self.bar_in_cycle = 0
         self.chord_degree = style.progression[0].degree
-        self.current_chord = style.progression[0]
+        self.current_chord: ChordSpec = style.progression[0]
         self.current_chord_name = self.current_chord.name
 
     @property
@@ -77,6 +84,21 @@ class LimbMapperMode:
         self.presets_dirty = False
         return evs
 
+    def _select_shared_chord(self, left_height: float, torso_lean: float) -> ChordSpec:
+        p = self.style
+        if torso_lean <= -0.26:
+            chosen = p.progression[min(1, len(p.progression) - 1)]
+        elif torso_lean >= 0.26:
+            chosen = p.bright_chord
+        else:
+            prog = p.progression
+            c_idx = min(len(prog) - 1, int(clamp(left_height) * len(prog)))
+            chosen = prog[c_idx]
+        self.current_chord = chosen
+        self.chord_degree = chosen.degree
+        self.current_chord_name = chosen.name
+        return chosen
+
     def _emit_limb_hit(
         self,
         events: list[Event],
@@ -89,77 +111,79 @@ class LimbMapperMode:
         features: Features,
     ) -> None:
         p = self.style
-        vel = clamp(velocity, 0.28, 0.98)
+        vel = clamp(velocity, 0.40, 0.98)
 
         if spec.role == 'drums':
-            if limb_idx == 3:  # Right Leg -> Studio Kick (player stomp always takes priority over soft metronome!)
+            if limb_idx == 3:  # Right Leg -> Heavy Studio Kick (+ Crisp Hat on lively steps, + Snare on hard stomps!)
                 if abs(hit_frame - self._last_kick_frame) >= int(RATE * 0.04):
                     self._last_kick_frame = hit_frame
-                    events.append(Event(limb_idx, 0, 36, vel, hit_frame))
-            elif limb_idx == 2:  # Left Leg -> Snare on hard stomp, Crisp Hat on light step
-                note = 38 if vel >= 0.72 else 42
-                events.append(Event(limb_idx, 0, note, vel, hit_frame))
-            elif limb_idx == 0:  # Left Arm -> Zone-mapped Snare (low), Mid Tom (mid), Crash (high)
+                    events.append(Event(limb_idx, 0, 36, max(0.76, vel), hit_frame))
+                    if vel >= 0.86:
+                        events.append(Event(limb_idx, 0, 38, vel * 0.85, hit_frame))
+                    else:
+                        events.append(Event(limb_idx, 0, 42, vel * 0.68, hit_frame))
+            elif limb_idx == 2:  # Left Leg -> Punchy Snare + Clap on stomp, Crisp Open/Closed Hat on step
+                note = 38 if vel >= 0.70 else 42
+                events.append(Event(limb_idx, 0, note, max(0.68, vel), hit_frame))
+                if vel >= 0.82:
+                    events.append(Event(limb_idx, 0, 39, vel * 0.78, hit_frame))
+            elif limb_idx == 0:
                 note = 49 if height_0_1 >= 0.74 else (45 if height_0_1 >= 0.45 else 38)
                 events.append(Event(limb_idx, 0, note, vel, hit_frame))
-            else:  # Right Arm -> Closed Hat (low), Open Hat (mid), Ride Bell (high)
+            else:
                 note = 51 if height_0_1 >= 0.74 else (46 if height_0_1 >= 0.48 else 42)
                 events.append(Event(limb_idx, 0, note, vel, hit_frame))
             return
 
         if spec.role == 'perc':
-            # Latin & Funk Percussion: Conga (61), High Bongo (60), Handclap (39), 808 Cowbell (56)!
             if limb_idx >= 2:
-                note = 62 if limb_idx == 3 else (39 if vel >= 0.72 else 61)
+                note = 62 if limb_idx == 3 else (39 if vel >= 0.70 else 61)
             else:
                 note = 56 if height_0_1 >= 0.70 else (60 if height_0_1 >= 0.42 else 61)
-            events.append(Event(limb_idx, 0, note, vel, hit_frame))
+            events.append(Event(limb_idx, 0, note, max(0.68, vel), hit_frame))
             return
 
         if spec.role == 'bass':
-            # In-key bass guitar / upright bass: height or stomp selects Root, 5th, or Octave!
-            deg_off = 7 if (height_0_1 >= 0.68 or vel >= 0.88) else (4 if height_0_1 >= 0.42 else 0)
-            bass_base = max(28, p.base_midi - 12)
-            midi = max(28, min(58, degree_to_midi(self.chord_degree + deg_off, bass_base, p.scale)))
-            dur = int(RATE * (0.42 if spec.key == 'electric_bass' else 0.34))
+            # Deep, warm sustained Bass Root + 5th locked right under the active chord!
+            deg_off = 4 if (0.42 <= height_0_1 < 0.72) else (7 if height_0_1 >= 0.72 else 0)
+            bass_base = max(28, min(40, p.base_midi - 12))
+            midi = max(28, min(50, degree_to_midi(self.chord_degree + deg_off, bass_base, p.scale)))
+            dur = int(RATE * 0.85)
             events.extend((
-                Event(limb_idx, 0, midi, vel, hit_frame),
-                Event(limb_idx, 1, midi, 0.0, hit_frame + dur),
+                Event(limb_idx, 0, midi, max(0.68, vel), hit_frame),
+                Event(limb_limb := limb_idx, 1, midi, 0.0, hit_frame + dur),
             ))
             return
 
         # Harmonic / Melodic Instruments (Grand Piano, Guitars, Rhodes, Synth, Christmas Bells):
         if limb_idx == 0 and spec.chordal_on_left:
-            # Left Arm plays rich voice-led chords; arm height selects chord progression degree I-IV-V-vi!
-            prog = p.progression
-            c_idx = min(len(prog) - 1, int(clamp(height_0_1) * len(prog)))
-            chosen = prog[c_idx]
-            self.current_chord = chosen
-            self.chord_degree = chosen.degree
-            self.current_chord_name = chosen.name
+            chosen = self._select_shared_chord(height_0_1, features.torso_lean)
             chord_notes = voice_lead(
                 self._prev_chord_notes, chosen.degree, chosen.voicing,
                 p.base_midi, p.scale, left_height=height_0_1,
             )
             self._prev_chord_notes = chord_notes
-            strum_ms = 22.0 if spec.role == 'guitar' else 9.0
-            dur = int(RATE * (0.95 if features.squat_depth < 0.25 else 1.85))
-            for n_midi, n_vel, on_f, off_f in strum_chord_schedule(chord_notes, hit_frame, strum_ms, dur, vel * 0.88):
+            strum_ms = 20.0 if spec.role == 'guitar' else 10.0
+            dur = int(RATE * (1.45 if features.squat_depth < 0.25 else 2.20))
+            for n_midi, n_vel, on_f, off_f in strum_chord_schedule(chord_notes, hit_frame, strum_ms, dur, vel * 0.90):
                 events.extend((Event(limb_idx, 0, n_midi, n_vel, on_f), Event(limb_idx, 1, n_midi, 0.0, off_f)))
         else:
-            # Melodic single/dyad lead locked cleanly to active scale across 1.5 octaves!
-            deg_span = int(round(clamp(height_0_1) * 10.0))
-            midi = max(48, min(91, degree_to_midi(self.chord_degree + deg_span, spec.base_octave_midi, p.scale)))
-            dur = int(RATE * (0.55 if features.squat_depth < 0.25 else 1.35))
+            # Consonant Chord-Pentatonic Melody + Automatic Duet Harmony (3rd / 6th)!
+            z_idx = min(len(_CONSONANT_MELODY_DEGREES) - 1, int(clamp(height_0_1) * len(_CONSONANT_MELODY_DEGREES)))
+            deg_off = _CONSONANT_MELODY_DEGREES[z_idx]
+            midi = max(52, min(89, degree_to_midi(self.chord_degree + deg_off, spec.base_octave_midi, p.scale)))
+            dur = int(RATE * (0.72 if features.squat_depth < 0.25 else 1.60))
             events.extend((
                 Event(limb_idx, 0, midi, vel, hit_frame),
                 Event(limb_idx, 1, midi, 0.0, hit_frame + dur),
             ))
-            if abs(features.head_tilt) > 0.30:
-                harm = max(52, min(93, degree_to_midi(self.chord_degree + deg_span + 2, spec.base_octave_midi, p.scale)))
-                if harm != midi:
+            # Add lush parallel 3rd/6th harmony whenever Left Arm is raised, Head tilts, or Expansion is open!
+            if features.left_height >= 0.30 or abs(features.head_tilt) >= 0.20 or features.expansion >= 0.42:
+                harm_step = 2 if features.head_tilt >= 0 else 4
+                harm = max(52, min(91, degree_to_midi(self.chord_degree + deg_off + harm_step, spec.base_octave_midi, p.scale)))
+                if abs(harm - midi) >= 3:
                     events.extend((
-                        Event(limb_idx, 0, harm, vel * 0.74, hit_frame),
+                        Event(limb_idx, 0, harm, vel * 0.78, hit_frame + 240),
                         Event(limb_idx, 1, harm, 0.0, hit_frame + dur),
                     ))
 
@@ -185,56 +209,42 @@ class LimbMapperMode:
             self.next_frame += missed * interval
             self.tick += missed
 
-        # Advance musical clock + optional soft reference pulse when `beat_active` is ON.
         while self.next_frame <= frame + lookahead:
-            target = round(self.next_frame)
-            slot = self.tick % 16
             self.bar_in_cycle = (self.tick // 16) % 4
-            if slot == 0 and self.limb_keys[0] and not INSTRUMENTS[self.limb_keys[0]].chordal_on_left:
-                prog = self.style.progression
-                chosen = prog[(self.tick // 16) % len(prog)]
-                self.current_chord = chosen
-                self.chord_degree = chosen.degree
-                self.current_chord_name = chosen.name
-
-            if features.tracked and beat_active and not (features.arms_crossed or features.body_frozen):
-                # Subtle metronome pocket on whichever limb holds Drums (if any) on quarter-note beats.
-                if slot in (0, 8):
-                    for d_limb in (3, 2):
-                        if INSTRUMENTS[self.limb_keys[d_limb]].role == 'drums':
-                            if slot == 0 and abs(target - self._last_kick_frame) >= KICK_MIN_GAP_FRAMES:
-                                self._last_kick_frame = target
-                                events.append(Event(d_limb, 0, 36, 0.34, target))
-                            break
             self.tick += 1
             self.next_frame += interval
 
         if not features.tracked or features.arms_crossed or features.body_frozen:
             return events
 
+        # Keep shared harmony continuously synced with Left Arm height & Torso Lean!
+        self._select_shared_chord(features.left_height, features.torso_lean)
+
         hit_frame = frame + MOVE_HIT_CUSHION_FRAMES
         move_sides = {(mv.kind, mv.side): mv for mv in features.moves}
 
-        # 1) Arm Strikes / Strums (`L_ARM = 0`, `R_ARM = 1`).
+        # 1) High-Sensitivity Arm Gliding & Strikes (`L_ARM = 0`, `R_ARM = 1`).
         arm_inputs = (
             (0, 'left', features.left_height, features.left_speed, features.left_vy),
             (1, 'right', features.right_height, features.right_speed, features.right_vy),
         )
         for limb_idx, side_name, h_val, spd, vy in arm_inputs:
-            if not self._arm_rearmed[limb_idx] and (spd < 1.35 or vy > 0.25 or (seconds - self._last_arm_hit[limb_idx]) >= 0.26):
+            zone = min(7, int(clamp(h_val) * 8))
+            zone_changed = (self._prev_zone[limb_idx] != -1 and zone != self._prev_zone[limb_idx])
+            self._prev_zone[limb_idx] = zone
+
+            if not self._arm_rearmed[limb_idx] and (spd < 0.75 or vy > 0.15 or (seconds - self._last_arm_hit[limb_idx]) >= 0.22):
                 self._arm_rearmed[limb_idx] = True
 
             explicit_mv = move_sides.get(('HARD_PUNCH', side_name)) or move_sides.get(('LIGHT_PUNCH', side_name))
-            zone_crossed = abs(h_val - self._prev_heights[limb_idx]) >= 0.11 and spd >= 1.85
-            down_strike = vy <= -1.35 and spd >= 1.95
-            self._prev_heights[limb_idx] = h_val
+            gentle_glide = zone_changed and spd >= 0.55
+            wrist_pluck = (vy <= -0.75 and spd >= 1.05) and self._arm_rearmed[limb_idx]
 
-            if (explicit_mv is not None or ((down_strike or zone_crossed) and self._arm_rearmed[limb_idx])) and (
-                seconds - self._last_arm_hit[limb_idx]
-            ) >= 0.14:
+            min_gap = 0.16 if limb_idx == 0 else 0.11
+            if (explicit_mv is not None or gentle_glide or wrist_pluck) and (seconds - self._last_arm_hit[limb_idx]) >= min_gap:
                 self._arm_rearmed[limb_idx] = False
                 self._last_arm_hit[limb_idx] = seconds
-                vel = explicit_mv.intensity if explicit_mv is not None else clamp(0.38 + spd / 6.2, 0.38, 0.96)
+                vel = explicit_mv.intensity if explicit_mv is not None else clamp(0.42 + spd / 4.5, 0.42, 0.96)
                 spec = INSTRUMENTS[self.limb_keys[limb_idx]]
                 if christmas_active and limb_idx == 1 and spec.role not in ('drums', 'perc', 'bass'):
                     spec = INSTRUMENTS['christmas_bells']
@@ -242,25 +252,43 @@ class LimbMapperMode:
                     events, limb_idx=limb_idx, spec=spec, height_0_1=h_val,
                     velocity=vel, hit_frame=hit_frame, features=features,
                 )
+                # When Left Arm strums a fresh chord and Bass is on Left Leg, gently anchor the bass root too!
+                if limb_idx == 0 and spec.chordal_on_left and INSTRUMENTS[self.limb_keys[2]].role == 'bass' and (
+                    seconds - self._last_leg_hit[0]
+                ) >= 0.35:
+                    self._last_leg_hit[0] = seconds
+                    self._emit_limb_hit(
+                        events, limb_idx=2, spec=INSTRUMENTS[self.limb_keys[2]],
+                        height_0_1=0.1, velocity=vel * 0.72, hit_frame=hit_frame, features=features,
+                    )
 
-        # 2) Leg Steps / Stomps (`L_LEG = 2`, `R_LEG = 3`).
+        # 2) Sensitive Leg Steps, Lifts & Stomps (`L_LEG = 2`, `R_LEG = 3`).
         leg_inputs = (
             (2, 'left', features.left_leg_lift, features.left_leg_speed),
             (3, 'right', features.right_leg_lift, features.right_leg_speed),
         )
         for limb_idx, side_name, lift, l_spd in leg_inputs:
+            l_slot = limb_idx - 2
+            if not self._leg_armed[l_slot] and lift < 0.06:
+                self._leg_armed[l_slot] = True
+
             stomp_mv = move_sides.get(('KNEE_STOMP', side_name))
             step_mv = move_sides.get(('FOOT_STEP', side_name))
             jump_mv = move_sides.get(('JUMP_HIT', 'both')) if limb_idx == 3 else None
             chosen_mv = stomp_mv or jump_mv or step_mv
-            if chosen_mv is not None and (seconds - self._last_leg_hit[limb_idx - 2]) >= 0.16:
-                self._last_leg_hit[limb_idx - 2] = seconds
-                vel = 0.94 if (stomp_mv or jump_mv) else clamp(0.55 + 0.35 * chosen_mv.intensity, 0.52, 0.82)
+            direct_lift = self._leg_armed[l_slot] and lift >= 0.11 and l_spd >= 0.35
+
+            if (chosen_mv is not None or direct_lift) and (seconds - self._last_leg_hit[l_slot]) >= 0.18:
+                self._leg_armed[l_slot] = False
+                self._last_leg_hit[l_slot] = seconds
+                vel = 0.96 if (stomp_mv or jump_mv) else (
+                    clamp(0.68 + 0.28 * chosen_mv.intensity, 0.68, 0.90) if chosen_mv else clamp(0.62 + 0.50 * lift, 0.62, 0.88)
+                )
                 self._emit_limb_hit(
                     events,
                     limb_idx=limb_idx,
                     spec=INSTRUMENTS[self.limb_keys[limb_idx]],
-                    height_0_1=clamp(lift + 0.25 * l_spd),
+                    height_0_1=clamp(lift + 0.20 * l_spd),
                     velocity=vel,
                     hit_frame=hit_frame,
                     features=features,
@@ -281,9 +309,8 @@ class LimbMapperMode:
             }
         choke = features.arms_crossed or features.body_frozen
         g_mult = 0.06 if choke else 1.0
-        # Expressive wrist vibrato on melodic/guitar limbs when shaking hand!
-        vib_l = 0.32 * math.sin(self.tick * 1.4) if features.left_speed >= 2.2 else 0.0
-        vib_r = (0.38 * math.sin(self.tick * 1.6) if features.right_speed >= 2.2 else 0.0) + 0.35 * features.torso_lean
+        vib_l = 0.32 * math.sin(self.tick * 1.4) if features.left_speed >= 2.0 else 0.0
+        vib_r = (0.38 * math.sin(self.tick * 1.6) if features.right_speed >= 2.0 else 0.0) + 0.45 * features.torso_lean
         bends = [
             vib_l if INSTRUMENTS[self.limb_keys[0]].role in ('guitar', 'synth') else 0.0,
             clamp(vib_r, -1.5, 1.5) if INSTRUMENTS[self.limb_keys[1]].role in ('guitar', 'synth') else 0.0,
@@ -292,18 +319,18 @@ class LimbMapperMode:
         ]
         return {
             'bpm': bpm,
-            'energy': max(0.35, features.energy),
+            'energy': max(0.50, features.energy),
             'cutoff': [
-                clamp(2600.0 + 6800.0 * features.left_height, 900.0, 11000.0),
-                clamp(2800.0 + 7600.0 * features.right_height, 1100.0, 12500.0),
-                clamp(1600.0 + 2200.0 * features.stance_width, 600.0, 4800.0),
-                9800.0,
+                clamp(4200.0 + 6800.0 * features.left_height + 1600.0 * features.torso_twist, 1800.0, 12500.0),
+                clamp(4800.0 + 7600.0 * features.right_height + 1800.0 * features.head_pitch, 2200.0, 14000.0),
+                clamp(2200.0 + 2400.0 * features.stance_width, 900.0, 5200.0),
+                13500.0,
             ],
-            'reverb': [0.22 + 0.22 * features.expansion, 0.20 + 0.24 * features.expansion, 0.04, 0.03],
-            'gain': [0.92 * g_mult, 0.94 * g_mult, 0.88 * g_mult, 0.90 * g_mult],
+            'reverb': [0.24 + 0.22 * features.expansion, 0.22 + 0.24 * features.expansion, 0.04, 0.04],
+            'gain': [0.92 * g_mult, 0.94 * g_mult, 0.94 * g_mult, 1.00 * g_mult],
             'bend': bends,
-            'pan': [-0.28, clamp(0.32 + 0.40 * features.head_tilt, -0.75, 0.75), 0.0, 0.0],
-            'delay_send': clamp(0.16 + 0.28 * abs(features.head_tilt), 0.0, 0.65),
+            'pan': [-0.24, clamp(0.24 + 0.45 * features.head_tilt, -0.75, 0.75), 0.0, 0.0],
+            'delay_send': clamp(0.18 + 0.28 * abs(features.head_tilt) + 0.14 * features.torso_twist, 0.0, 0.68),
             'resonance': clamp(0.82 + 0.45 * features.shoulder_lift, 0.70, 1.85),
-            'sidechain': 0.14,
+            'sidechain': 0.18,
         }

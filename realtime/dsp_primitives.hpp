@@ -663,14 +663,14 @@ struct Voice {
                 float metal = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
                 if (proc_perc == 51) {
                     // Ride Cymbal Bell: clear tuned bell ping + silky cymbal wash
-                    float bell = tables.oscillator(phase4, 0, true) * std::exp(-14.f * t) * 0.55f;
+                    float bell = tables.oscillator(phase4, 0, true) * std::exp(-14.f * t) * 0.65f;
                     phase4 += 880.f / float(sample_rate);
                     if (phase4 >= 1.f) phase4 -= 1.f;
-                    float scale = env * gain * 0.28f;
-                    out = {(bell + phase3 * 0.20f + metal * 0.30f) * scale, (bell + mod_env * 0.20f - metal * 0.30f) * scale};
+                    float scale = env * gain * 0.42f;
+                    out = {(bell + phase3 * 0.22f + metal * 0.32f) * scale, (bell + mod_env * 0.22f - metal * 0.32f) * scale};
                 } else {
-                    float scale = env * gain * 0.24f;
-                    out = {(phase3 * 0.36f + metal * 0.34f) * scale, (mod_env * 0.36f - metal * 0.34f) * scale};
+                    float scale = env * gain * 0.38f;
+                    out = {(phase3 * 0.38f + metal * 0.36f) * scale, (mod_env * 0.38f - metal * 0.36f) * scale};
                 }
                 phase += 0.072f;
                 if (phase >= 1.f) phase -= 1.f;
@@ -679,8 +679,8 @@ struct Voice {
             } else if (proc_perc == 37) {
                 // Crisp Woody Side-Stick / Rim Click
                 float wood = (0.62f * tables.oscillator(phase, 0, true) + 0.38f * tables.oscillator(phase2, 0, true))
-                    * std::exp(-55.f * t);
-                float v = std::tanh(1.5f * (wood + 0.22f * w1 * std::exp(-120.f * t))) * env * gain * 0.48f;
+                    * std::exp(-52.f * t);
+                float v = std::tanh(1.8f * (wood + 0.28f * w1 * std::exp(-110.f * t))) * env * gain * 0.68f;
                 out = {v, v};
                 phase += 490.f / float(sample_rate);
                 if (phase >= 1.f) phase -= 1.f;
@@ -688,21 +688,21 @@ struct Voice {
                 if (phase2 >= 1.f) phase2 -= 1.f;
             } else if (proc_perc == 39) {
                 // Multi-Burst Studio Handclap (0ms, 11ms, 22ms micro-flams + warm room tail)
-                float b1 = std::exp(-110.f * t);
-                float b2 = (t >= 0.011f) ? 0.85f * std::exp(-115.f * (t - 0.011f)) : 0.f;
-                float b3 = (t >= 0.022f) ? 0.72f * std::exp(-28.f * (t - 0.022f)) : 0.f;
+                float b1 = std::exp(-105.f * t);
+                float b2 = (t >= 0.011f) ? 0.88f * std::exp(-110.f * (t - 0.011f)) : 0.f;
+                float b3 = (t >= 0.022f) ? 0.78f * std::exp(-26.f * (t - 0.022f)) : 0.f;
                 body_z1 += 0.36f * (w1 - body_z1);
                 float bp = w1 - body_z1;
-                float v = std::tanh(1.6f * bp * (b1 + b2 + b3)) * env * gain * 0.44f;
-                out = {v, v * 0.92f};
+                float v = std::tanh(1.9f * bp * (b1 + b2 + b3)) * env * gain * 0.66f;
+                out = {v, v * 0.94f};
             } else if (proc_perc == 41 || proc_perc == 45 || proc_perc == 48) {
                 // Studio Low / Mid / High Toms
                 float base_hz = (proc_perc == 41) ? 88.f : ((proc_perc == 45) ? 128.f : 176.f);
-                float hz = base_hz * (1.f + 0.65f * std::exp(-34.f * t));
-                float head = tables.oscillator(phase, 0, true) * std::exp(-11.f * t);
-                float stick = w1 * std::exp(-160.f * t) * 0.22f;
+                float hz = base_hz * (1.f + 0.72f * std::exp(-32.f * t));
+                float head = tables.oscillator(phase, 0, true) * std::exp(-10.f * t);
+                float stick = w1 * std::exp(-150.f * t) * 0.28f;
                 float pan_bias = (proc_perc == 48) ? -0.25f : ((proc_perc == 41) ? 0.25f : 0.f);
-                float v = std::tanh(1.35f * (head + stick)) * env * gain * 0.50f;
+                float v = std::tanh(1.65f * (head + stick)) * env * gain * 0.74f;
                 out = {v * (1.f - pan_bias * 0.4f), v * (1.f + pan_bias * 0.4f)};
                 phase += hz / float(sample_rate);
                 if (phase >= 1.f) phase -= 1.f;
@@ -712,7 +712,7 @@ struct Voice {
                 float sq2 = (phase2 < 0.5f) ? 1.f : -1.f;
                 body_z1 += 0.16f * ((sq1 + sq2) * 0.5f - body_z1);
                 float ring = ((sq1 + sq2) * 0.5f - body_z1) * (0.35f + 0.65f * std::exp(-24.f * t));
-                float v = std::tanh(1.8f * ring) * env * gain * 0.42f;
+                float v = std::tanh(2.1f * ring) * env * gain * 0.62f;
                 out = {v, v};
                 phase += 540.f / float(sample_rate);
                 if (phase >= 1.f) phase -= 1.f;
@@ -722,10 +722,10 @@ struct Voice {
                 // 60: High Bongo, 61: Low Conga, 62: Heavy Baile Funk Tamborzao Hip-Drop Boom!
                 float f_base = (proc_perc == 60) ? 345.f : ((proc_perc == 61) ? 205.f : 66.f);
                 float sweep = (proc_perc == 62) ? (95.f * std::exp(-42.f * t)) : (45.f * std::exp(-55.f * t));
-                float skin = w1 * std::exp(-140.f * t) * (proc_perc == 62 ? 0.35f : 0.25f);
-                float body = tables.oscillator(phase, 0, true) * std::exp((proc_perc == 62 ? -13.f : -19.f) * t);
-                float drive = (proc_perc == 62) ? 1.85f : 1.30f;
-                float v = std::tanh(drive * (body + skin)) * env * gain * (proc_perc == 62 ? 0.58f : 0.46f);
+                float skin = w1 * std::exp(-140.f * t) * (proc_perc == 62 ? 0.40f : 0.30f);
+                float body = tables.oscillator(phase, 0, true) * std::exp((proc_perc == 62 ? -12.f : -18.f) * t);
+                float drive = (proc_perc == 62) ? 2.10f : 1.55f;
+                float v = std::tanh(drive * (body + skin)) * env * gain * (proc_perc == 62 ? 0.80f : 0.66f);
                 out = {v, v};
                 phase += (f_base + sweep) / float(sample_rate);
                 if (phase >= 1.f) phase -= 1.f;

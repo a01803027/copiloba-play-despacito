@@ -294,8 +294,10 @@ def main():
                             points, timestamp, image.shape[0] / image.shape[1],
                             bpm_range=composer.bpm_sync_range(),
                         )
+                        features = composer.calibrate_features(features, points, timestamp)
                     else:
                         features = extractor.missing(timestamp)
+                        composer.calibrate_features(features, None, timestamp)
                     last_features = features
                     if features.moves and features.active_move_label:
                         flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
@@ -325,8 +327,10 @@ def main():
                         points, timestamp, image.shape[0] / image.shape[1],
                         bpm_range=composer.bpm_sync_range(),
                     )
+                    features = composer.calibrate_features(features, points, timestamp)
                 else:
                     features = extractor.missing(timestamp)
+                    composer.calibrate_features(features, None, timestamp)
                 if features.moves and features.active_move_label:
                     flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
                 if not args.no_window:

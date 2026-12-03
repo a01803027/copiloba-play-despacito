@@ -185,6 +185,67 @@ class InstrumentsAndModesTests(unittest.TestCase):
         self.assertEqual(args.play_mode, 'limbs')
         self.assertTrue(args.christmas)
 
+    def test_foreshortening_calibrator_idle_beat_gate_and_core_body_head_sounds(self):
+        from composer.features import FeatureExtractor
+        from tests.test_moves import _pose
+
+        ext = FeatureExtractor()
+        ctrl = PerformanceController(seed=7, genre='house', play_mode='band')
+
+        # 1) Planted feet while leaning torso forward (`sh_y` drops closer to `hip_y`, shrinking 2D torso scale!):
+        #    Ankles stay planted at y=0.95 -> calibrated `leg_energy` stays ~0 and ZERO phantom kicks/stomps fire!
+        def planted_pose(sh_y=0.35):
+            pts = _pose(l_sh=(0.40, sh_y, 0.0), r_sh=(0.60, sh_y, 0.0))
+            pts[27] = (0.44, 0.95, 0.0, 0.98)
+            pts[28] = (0.56, 0.95, 0.0, 0.98)
+            return pts
+
+        idle_drums = []
+        for i in range(45):
+            t = i / 30.0
+            # Simulate upper-body lean foreshortening without moving feet at all!
+            sh_y = 0.35 + (0.06 if 15 <= i <= 30 else 0.0)
+            pts = planted_pose(sh_y)
+            raw_f = ext.update(pts, t)
+            cal_f = ctrl.calibrate_features(raw_f, pts, t)
+            self.assertLess(cal_f.leg_energy, 0.12)
+            evs = ctrl.update(cal_f, i * 1600, t)
+            idle_drums.extend(e for e in evs if e.kind == 0 and e.limb == 3)
+        self.assertEqual(idle_drums, [], 'Standing with planted feet & no groove intent should emit zero phantom beats!')
+
+        # 2) Moving the HEAD by default produces melodic notes (nod + tilt dyads)!
+        head_evs = ctrl.update(
+            Features(tracked=True, energy=0.25, head_nod_vel=-1.35, head_pitch=0.45, head_tilt=0.55),
+            80000,
+            2.0,
+        )
+        self.assertTrue(any(e.kind == 0 and e.limb == 1 for e in head_evs), 'Head movement should produce lead notes')
+
+        # 3) Shoulder shimmy & Hip sway actively produce chord chucks, claps/congas, and groove bass!
+        core_evs = ctrl.update(
+            Features(tracked=True, energy=0.45, shoulder_bounce=0.72, hip_sway=0.55),
+            96000,
+            2.6,
+        )
+        self.assertTrue(any(e.kind == 0 and e.limb == 0 for e in core_evs), 'Shoulder bounce should comp chords')
+        self.assertTrue(any(e.kind == 0 and e.limb == 2 for e in core_evs), 'Hip sway should pluck groove bass')
+        self.assertTrue(any(e.kind == 0 and e.limb == 3 and e.note in (39, 61) for e in core_evs))
+
+        # 4) Gentle 4-Limb arm glide (`speed=0.85`) produces multi-note duet harmony without needing hard jabs!
+        limbs_ctrl = PerformanceController(
+            seed=7, genre='unplugged', play_mode='limbs', limb_presets='piano,nylon_guitar,upright_bass,drums'
+        )
+        limbs_ctrl.update(Features(tracked=True, left_height=0.35, right_height=0.30, left_speed=0.1, right_speed=0.1), 0, 0.0)
+        glide_evs = limbs_ctrl.update(
+            Features(tracked=True, left_height=0.55, right_height=0.52, left_speed=0.90, right_speed=0.95, expansion=0.50),
+            4800,
+            0.25,
+        )
+        # Left arm strums 4-note chord + anchors Upright Bass (limb 2), Right arm plays duet harmony (>= 2 notes)!
+        self.assertGreaterEqual(sum(1 for e in glide_evs if e.kind == 0 and e.limb == 0), 3)
+        self.assertGreaterEqual(sum(1 for e in glide_evs if e.kind == 0 and e.limb == 1), 2)
+        self.assertGreaterEqual(sum(1 for e in glide_evs if e.kind == 0 and e.limb == 2), 1)
+
 
 if __name__ == '__main__':
     unittest.main()

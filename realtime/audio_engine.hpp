@@ -394,11 +394,19 @@ public:
                 float bend = tables_.bend(bend_[l].next(pb[l]));
 
                 auto bus = voices_[l].next(tables_, bend);
-                float bus_res = (l < 2) ? cur_res : 0.70710678f;
-                filters_[l][0].coefficients(cutoff, bus_res);
-                filters_[l][1].coefficients(cutoff, bus_res);
-                bus.l = filters_[l][0].next(bus.l).low;
-                bus.r = filters_[l][1].next(bus.r).low;
+                bool is_drum_bus = (preset_[l] >= 12 && preset_[l] <= 17);
+                if (!is_drum_bus || cutoff < 7200.f) {
+                    float bus_res = (l < 2 && !is_drum_bus) ? cur_res : 0.70710678f;
+                    filters_[l][0].coefficients(cutoff, bus_res);
+                    filters_[l][1].coefficients(cutoff, bus_res);
+                    bus.l = filters_[l][0].next(bus.l).low;
+                    bus.r = filters_[l][1].next(bus.r).low;
+                }
+                if (is_drum_bus) {
+                    // Studio Drum Bus Analog Punch: preserves crisp 3-15 kHz snap + chest-thumping transient weight!
+                    bus.l = soft_clip(bus.l * 1.48f) * 1.12f;
+                    bus.r = soft_clip(bus.r * 1.48f) * 1.12f;
+                }
 
                 // Carve sub-bass mud + add studio presence EQ & chorus on melodic/harmonic presets
                 // (skip HPF if a Drum Kit 12..17 or Bass 11/22/23 is assigned to L_ARM/R_ARM in Limb Mode!).
