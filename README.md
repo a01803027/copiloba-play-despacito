@@ -1,6 +1,9 @@
 # CV-DAW — Instrumento Musical Controlado por el Cuerpo
 
 Sistema generativo interactivo en tiempo real que traduce el movimiento corporal (MediaPipe Pose Tasks 1.2+ en Python 3.13) en música polifónica mediante un motor DSP C++20 conectado por memoria compartida sin bloqueos (`/cv_daw_shm`).
+
+[Guía de despliegue en STM32MP257F-DK](docs/STM32MP257F_DK.md)
+
 En macOS reproduce por **CoreAudio**; en Linux ARM64 (Raspberry Pi 5 / STM32) usa **ALSA**.
 
 **Guía Multi-Agente / Ramas: [AGENTS.md](AGENTS.md) · Empieza por [MAC_SETUP.md](MAC_SETUP.md) · Capacidades: [docs/CAPABILITIES.md](docs/CAPABILITIES.md) · Guía del Moves Lab y ML: [docs/MOVES_LAB_GUIDE.md](docs/MOVES_LAB_GUIDE.md) · Guía STM32MP257F-DK: [docs/STM32MP257F_DK.md](docs/STM32MP257F_DK.md) · Playera LED ESP32: [wearable_esp32/README.md](wearable_esp32/README.md).**
@@ -17,15 +20,15 @@ En macOS reproduce por **CoreAudio**; en Linux ARM64 (Raspberry Pi 5 / STM32) us
 
 ```sh
 source .venv-mac/bin/activate
-python -m composer.app --mode camera --style house --launch-engine
+python -m composer.app --mode camera --style lofi --launch-engine
 ```
 
 - Cambia entre los 6 estilos musicales con **`1`–`6`** (o **`N`/`P`**).
 - Activa/desactiva la batería con **`Space`/`B`** y bloquea el BPM con **`T`**.
 - Laboratorio de movimientos (sin audio, para probar y depurar detección): `python -m composer.moves.lab` (o `--replay artifacts/diag_*.jsonl`).
 - Playera LED wearable sincronizada por BLE Low Energy: añade `--wearable ble --wearable-leds 25,10,25` (calibración de tramos: `python -m composer.wearable.cli --mode ble --test-segments`).
-- Diagnóstico en vivo (WAV + JSONL + reporte): `python -m composer.app --mode camera --style house --launch-engine --diagnose 30`.
-- Sin cámara: `python -m composer.app --mode mock --style house --launch-engine --seconds 20`.
+- Diagnóstico en vivo (WAV + JSONL + reporte): `python -m composer.app --mode camera --style lofi --launch-engine --diagnose 30`.
+- Sin cámara: `python -m composer.app --mode mock --style lofi --launch-engine --seconds 20`.
 
 ## Estructura del repositorio
 

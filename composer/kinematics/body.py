@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import math
 from pathlib import Path
 from .filters import OneEuroFilter3D, clamp, elbow_bend
@@ -14,6 +14,10 @@ from ..moves import (
     StreamingDtwMatcher,
     TemporalMoveClassifier,
 )
+from ..moves.arbiter import HIP_DROPS, is_custom_move
+from ..moves.custom_fx import SoundProfile, load_profiles
+from ..moves.dtw import NULL_CLASSES, _parse_label_side
+from ..moves.subphase import PelvisSubphase
 from ..rhythm import MultiSourceTempoTracker
 
 
@@ -76,6 +80,15 @@ class Features:
     body_bpm_confidence: float = 0.0
     body_bpm_source: str = 'none'
     grace: bool = False
+    pelvis_phase: float = 0.0  # radians around the shoulder-relative pelvis center
+    pelvis_lateral: float = 0.0  # torso lengths
+    custom_move_fluency: float = 0.0
+    custom_move_label: str = ''
+    custom_move_profile: SoundProfile | None = None
+    beat_phase: float = 0.0          # 0..1 phase-locked body downbeat oscillator
+    wave_crest: float = 0.0          # -1..+1 live traveling arm-wave crest position
+    wave_active: bool = False        # True while a traveling crest crosses the 6-joint arm chain
+    custom_move_progress: float = 0.0  # 0..1 real-time prefix progress inside a forming Tier 2 move
 
     def to_dict(self):
         return asdict(self)
@@ -93,6 +106,8 @@ class FeatureExtractor:
     ):
         self.missing_grace_seconds = missing_grace_seconds
         self.sanitizer = PoseSanitizer()
+        self.subphase = PelvisSubphase()
+        self.sound_profiles = load_profiles(Path(dtw_dir)) if dtw_dir else {}
         self.move_recognizer = BodyMoveRecognizer()
         tcn_kw = {'enter_threshold': float(tier2_threshold)} if tier2_threshold is not None else {}
         self.tcn_classifier: TemporalMoveClassifier | None = (
@@ -122,6 +137,8 @@ class FeatureExtractor:
         self._init_state()
 
     def _init_state(self):
+        self.subphase.reset()
+        self.fluency = 0.0
         self.previous = None
         self.velocity = None
         self.last_time = None
@@ -185,9 +202,11 @@ class FeatureExtractor:
         ):
             return self._hard_reset()
 
+        self.subphase.reset()
         dt = max(0.0, timestamp - (self.last_time or self.last_valid_time))
         decay = math.exp(-min(dt, 0.2) / 0.25)
         self.energy *= decay
+        self.fluency *= decay
         self.last_time = timestamp
         held = self.last_features
         return Features(
@@ -231,6 +250,13 @@ class FeatureExtractor:
             body_bpm_confidence=self.tempo_tracker.confidence * decay,
             body_bpm_source=self.tempo_tracker.source,
             grace=True,
+            custom_move_fluency=self.fluency,
+            custom_move_label=held.custom_move_label,
+            custom_move_profile=held.custom_move_profile,
+            beat_phase=self.tempo_tracker.beat_phase,
+            wave_crest=0.0,
+            wave_active=False,
+            custom_move_progress=held.custom_move_progress * decay,
         )
 
     def _select_legs(self, points):
@@ -249,9 +275,9 @@ class FeatureExtractor:
         aspect: float = 1.0,
         bpm_range: tuple[float, float] = (68.0, 155.0),
     ) -> Features:
-        if len(points) != 33 or not all(math.isfinite(c) for p in points for c in p[:3]):
+        if len(points) != 33 or not all(math.isfinite(c) for p in points for c in p[:2]):
             return self.missing(timestamp)
-        xyz = [(p[0], p[1] * aspect, p[2]) for p in points]
+        xyz = [(p[0], p[1] * aspect, 0.0) for p in points]
         hip = tuple((xyz[23][j] + xyz[24][j]) / 2.0 for j in range(3))
         shoulder = tuple((xyz[11][j] + xyz[12][j]) / 2.0 for j in range(3))
         scale = math.dist(hip, shoulder)
@@ -260,7 +286,7 @@ class FeatureExtractor:
 
         dt = timestamp - self.last_time if self.last_time is not None else 1.0 / 30.0
         if dt <= 0:
-            return self.last_features or Features(energy=self.energy, stillness=1.0 - self.energy)
+            return replace(self.last_features, moves=(), shoulder_drop=False) if self.last_features else Features()
         if dt > 0.25:
             self._hard_reset()
             dt = 1.0 / 30.0
@@ -499,8 +525,7 @@ class FeatureExtractor:
         torso_dy = max(1e-4, hip[1] - shoulder[1])
         self.last_torso_lean = clamp(math.atan2(torso_dx, torso_dy) / 0.45, -1.0, 1.0)
         sh_dx = abs(xyz[12][0] - xyz[11][0]) / scale
-        sh_dz = abs(xyz[12][2] - xyz[11][2]) / scale
-        self.last_torso_twist = clamp(max(clamp((0.68 - sh_dx) / 0.45), clamp((sh_dz - 0.15) / 0.65)))
+        self.last_torso_twist = clamp((0.68 - sh_dx) / 0.45)
 
         if active[0] and active[1]:
             self.last_lateral_balance = clamp((positions[0][0] + positions[1][0]) * 0.5, -1.0, 1.0)
@@ -542,26 +567,42 @@ class FeatureExtractor:
 
         # Evaluate Tier 2 (Keras TCN .npz and/or Few-Shot DTW) BEFORE unified arbitration so the
         # Tier 2 Intent Shield blocks opportunistic Tier 1 punches/bursts while a custom move forms!
-        t2_events: list[MoveEvent] = []
+        candidates: list[MoveEvent] = []
         ml_probs: dict[str, float] = {}
         tier2_conf = 0.0
+        forming_label = ''
+        forming_conf = forming_complexity = forming_progress = 0.0
         if pose_frame.tracked:
             if self.tcn_classifier is not None:
-                t2_events.extend(self.tcn_classifier.update(timestamp, pose_frame.feature_vector))
+                candidates.extend(self.tcn_classifier.update(timestamp, pose_frame.feature_vector))
                 ml_probs.update(self.tcn_classifier.last_probs)
             if self.dtw_matcher is not None:
-                t2_events.extend(self.dtw_matcher.update(timestamp, pose_frame.feature_vector))
+                candidates.extend(self.dtw_matcher.update(timestamp, pose_frame.feature_vector))
                 for k, v in self.dtw_matcher.last_scores.items():
                     ml_probs.setdefault(f'dtw:{k}', v)
-            non_null_probs = [
-                float(v)
-                for k, v in ml_probs.items()
-                if k.split(':', 1)[-1].lower() not in ('idle', 'idle_random', 'null', 'none', 'background')
-            ]
-            if non_null_probs:
-                tier2_conf = max(non_null_probs)
+            for key, confidence in ml_probs.items():
+                label = key.removeprefix('dtw:')
+                if label.lower() in NULL_CLASSES:
+                    continue
+                tier2_conf = max(tier2_conf, confidence)
+                if confidence > forming_conf and is_custom_move(_parse_label_side(label)[0]):
+                    forming_conf = confidence
+                    forming_label = label.upper()
+                    source = self.dtw_matcher if key.startswith('dtw:') else self.tcn_classifier
+                    forming_complexity = source.label_complexities.get(label, 0.0)
+                    if self.dtw_matcher is not None and key.startswith('dtw:'):
+                        forming_progress = getattr(self.dtw_matcher, 'last_progress', {}).get(label, 0.0)
         self.last_ml_probs = ml_probs
         tier2_anticipation = clamp((tier2_conf - 0.32) / 0.38) if tier2_conf > 0.32 else 0.0
+
+        fluency_target = clamp((forming_conf - 0.32) / 0.50)
+        tau = 0.11 if fluency_target > self.fluency else 0.30
+        self.fluency += -math.expm1(-clamped_dt / tau) * (fluency_target - self.fluency)
+        if not forming_label and self.last_features and self.fluency > 0.001:
+            forming_label = self.last_features.custom_move_label
+        hip_drop = self.subphase.update(pose_frame, points, aspect)
+        if hip_drop is not None:
+            candidates.append(hip_drop)
 
         move_snap = self.move_recognizer.update(
             timestamp=timestamp,
@@ -596,10 +637,16 @@ class FeatureExtractor:
             left_leg_vy=left_leg_vy,
             right_leg_vy=right_leg_vy,
             glitch_joints=pose_frame.glitch_joints,
-            extra_candidates=t2_events,
+            extra_candidates=candidates,
             tier2_confidence=tier2_conf,
+            tier2_complexity=forming_complexity if forming_conf >= 0.48 else 0.0,
         )
-        all_moves = list(move_snap.events)
+        all_moves = []
+        for ev in move_snap.events:
+            key = 'QUADRADINHO' if ev.kind in HIP_DROPS else ev.kind
+            sound = self.sound_profiles.get(f'{key}_{ev.side.upper()}', self.sound_profiles.get(key))
+            all_moves.append(replace(ev, sound_profile=sound) if sound else ev)
+        base_label, _ = _parse_label_side(forming_label)
 
         self.previous, self.velocity, self.last_time = positions, velocities, timestamp
         self.last_valid_time = timestamp
@@ -663,6 +710,15 @@ class FeatureExtractor:
             body_bpm_confidence=body_bpm_conf,
             body_bpm_source=self.tempo_tracker.source,
             grace=False,
+            pelvis_phase=self.subphase.phase,
+            pelvis_lateral=self.subphase.lateral,
+            custom_move_fluency=self.fluency,
+            custom_move_label=forming_label,
+            custom_move_profile=self.sound_profiles.get(forming_label, self.sound_profiles.get(base_label)),
+            beat_phase=self.tempo_tracker.beat_phase,
+            wave_crest=getattr(move_snap, 'wave_crest', 0.0),
+            wave_active=getattr(move_snap, 'wave_active', False),
+            custom_move_progress=forming_progress if forming_conf >= 0.32 else 0.0,
         )
         self.last_features = result
         return result

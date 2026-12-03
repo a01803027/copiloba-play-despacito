@@ -116,7 +116,7 @@ class PoseSanitizerAndArbiterTests(unittest.TestCase):
         self.assertEqual(heavy_seen, 0)
 
         # LIGHT_PUNCH in Composer triggers subtle percussion ONLY (zero loud lead synth stabs!).
-        brain = Composer(seed=7, genre='house')
+        brain = Composer(seed=7, genre='synthwave')
         brain.update(Features(energy=0.4, legs_visible=True, leg_energy=0.3), 0, 0.0)
         jab_evs = brain.update(
             Features(energy=0.4, legs_visible=True, leg_energy=0.3, moves=(MoveEvent('LIGHT_PUNCH', 'right', 0.55),)),
@@ -127,8 +127,8 @@ class PoseSanitizerAndArbiterTests(unittest.TestCase):
         self.assertTrue(any(e.kind == 0 and e.limb == 3 and e.note in (42, 46) for e in jab_evs))
 
         # Sparse drums when feet stay planted (`legs_visible=True, leg_energy=0.0`) vs active footwork (`leg_energy=0.75`).
-        sparse_brain = Composer(seed=7, genre='house')
-        footwork_brain = Composer(seed=7, genre='house')
+        sparse_brain = Composer(seed=7, genre='synthwave')
+        footwork_brain = Composer(seed=7, genre='synthwave')
         sparse_evs, foot_evs = [], []
         for n in range(180):
             sparse_evs.extend(

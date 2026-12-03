@@ -1,7 +1,6 @@
-"""Selectable Play Modes (Band, 4-Limb Mapper, Air Instruments) & Christmas Bell Easter Egg."""
+"""Selectable Play Modes (Band, 4-Limb Mapper, Air Instruments)."""
 from .air_instruments import AIR_INSTRUMENTS, AIR_LABELS, GUITAR_STRING_HEIGHTS, AirInstrumentMode
 from .calibrator import BodyExpressionCalibrator
-from .christmas import ChristmasBellOverlay, MIDI_SLEIGH_BELLS, PRESET_CHRISTMAS_BELLS
 from .core_conductor import CoreBodyConductor
 from .instruments import (
     INSTRUMENTS,
@@ -25,7 +24,6 @@ __all__ = [
     'AIR_LABELS',
     'AirInstrumentMode',
     'BodyExpressionCalibrator',
-    'ChristmasBellOverlay',
     'CoreBodyConductor',
     'EXTENDED_STYLES',
     'EXTENDED_STYLE_ORDER',
@@ -36,10 +34,8 @@ __all__ = [
     'LIMB_RIGS',
     'LimbMapperMode',
     'LimbRig',
-    'MIDI_SLEIGH_BELLS',
     'PLAY_MODES',
     'PLAY_MODE_LABELS',
-    'PRESET_CHRISTMAS_BELLS',
     'PerformanceController',
     'parse_limb_assignment',
 ]

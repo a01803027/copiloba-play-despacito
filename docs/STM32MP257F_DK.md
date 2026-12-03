@@ -115,7 +115,7 @@ Find your camera device (`ls /dev/video*` or `v4l2-ctl --list-devices`) and run 
 # USB webcam (most plug-and-play):
 python3 -m composer.moves.lab \
   --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1"
+  --gstreamer "v4l2src device=/dev/video7 ! video/x-raw,width=320,height=240,framerate=30/1 ! queue max-size-buffers=1 leaky=downstream ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false"
 
 # If you want to specify the exact MoveNet .nb model path explicitly:
 python3 -m composer.moves.lab \
@@ -130,17 +130,17 @@ python3 -m composer.moves.lab \
 
 ## Step 6 — Run Full Live Music Instrument & Deploy Custom ML Dance Models
 
-### Launch Full Live CV-DAW on STM32MP257F-DK
+### Launch Full Live CV-DAW on STM32MP257F-DK (Ultra-Low-Latency `320×240` Pipeline)
 ```bash
 python3 -m composer.app \
   --mode camera \
   --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1" \
-  --style house \
+  --gstreamer "v4l2src device=/dev/video7 ! video/x-raw,width=320,height=240,framerate=30/1 ! queue max-size-buffers=1 leaky=downstream ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false" \
+  --style lofi \
   --launch-engine \
-  --alsa-device plughw:0,0 \
+  --alsa-device default \
   --period-frames 256 \
-  --alsa-periods 3 \
+  --alsa-periods 4 \
   --no-window
 ```
 
@@ -162,9 +162,9 @@ python3 -m composer.app \
 
 ---
 
-## Step 7 — Connect the ESP32 BLE Low Energy Wearable LED Shirt (`CV-DAW-SHIRT`)
+## Step 7 — Connect the ESP32 BLE Low Energy Wearable LED Strip (`Playera_LED_ESP32`)
 
-The STM32MP257F-DK includes an onboard **Murata LBEE5KL1YN Wi-Fi / Bluetooth Low Energy 5.x** module managed by **BlueZ (`bluetoothd`)** on OpenSTLinux 6.6 Scarthgap. CV-DAW talks to the ESP32 LED shirt over **BLE Nordic UART Service (`NUS`)** on an isolated daemon thread (`<= 20`-byte `WriteWithoutResponse` packets, zero pairing dialog, zero impact on the 60 Hz audio/vision loop).
+The STM32MP257F-DK includes an onboard **Murata LBEE5KL1YN Wi-Fi / Bluetooth Low Energy 5.x** module managed by **BlueZ (`bluetoothd`)** on OpenSTLinux 6.6 Scarthgap. CV-DAW talks to the ESP32 LED controller (**`Playera_LED_ESP32`**, default MAC **`38:18:2B:8A:F6:AA`**) over **BLE Nordic UART Service (`NUS`, RX `6e400002-b5a3-f393-e0a9-e50e24dcca9e`)** on an isolated daemon thread (`<= 20`-byte `WriteWithoutResponse` packets, zero pairing dialog, zero impact on the 60 Hz audio/vision loop).
 
 ### 7.1 Enable BLE & Install `bleak` on OpenSTLinux 6.6 Scarthgap
 ```bash
@@ -176,30 +176,59 @@ bluetoothctl power on
 python3 -m pip install --break-system-packages bleak
 ```
 
-### 7.2 Calibrate Physical Shirt Strip Segments Over BLE (No Reflash Needed)
-Power on the ESP32 DevKit (`wearable_esp32/playera_led_esp32/playera_led_esp32.ino`, advertising as `CV-DAW-SHIRT`) and verify the **Left Arm (Red) → Chest (Green) → Right Arm (Blue)** pixel boundaries:
+### 7.2 Test Beat-Synced LED Strip Over BLE (Works With Your Flashed `L`/`R`/`OFF` Firmware Immediately)
+Power on the ESP32 DevKit (`Playera_LED_ESP32`, `38:18:2B:8A:F6:AA`) and run the standalone 124 BPM beat-pulsing lightshow (defaults to `--protocol lr`, sending `L0..24`, `R0..24`, `OFF` with `response=False`):
 ```bash
 cd ~/cv-daw
-python3 -m composer.wearable.cli --mode ble --leds 25,10,25 --test-segments
-python3 -m composer.wearable.cli --mode ble --leds 25,10,25 --demo
+python3 -m composer.wearable.cli --mode ble --demo
 ```
+*(Once you flash the extended 120 FPS choreography sketch `wearable_esp32/playera_led_esp32/playera_led_esp32.ino` and mount the strip on the shirt, calibrate the **Left Arm (Red) → Chest (Green) → Right Arm (Blue)** boundaries with `--protocol full --leds 25,10,25 --test-segments`.)*
 
-### 7.3 Launch Full Live CV-DAW + NPU Pose + ALSA Audio + BLE LED Shirt
-Simply append `--wearable ble --wearable-leds <left>,<chest>,<right>` to your launch command:
+### 7.3 Launch Full Live CV-DAW + NPU Pose + ALSA Audio + Music-Synced BLE LEDs
+Simply append `--wearable ble` to your launch command (defaults to `Playera_LED_ESP32`, `38:18:2B:8A:F6:AA`, `--wearable-protocol lr`, `--wearable-mode music` so all LEDs pulse in tight sync with the live BPM beat, kicks/snares/chords/melody, drops, and `--song` stems):
 ```bash
 python3 -m composer.app \
   --mode camera \
   --pose-backend stai-npu \
-  --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1" \
-  --style house \
+  --gstreamer "v4l2src device=/dev/video7 ! video/x-raw,width=320,height=240,framerate=30/1 ! queue max-size-buffers=1 leaky=downstream ! videoconvert ! video/x-raw,format=BGR ! appsink drop=true max-buffers=1 sync=false" \
+  --style lofi \
   --launch-engine \
-  --alsa-device plughw:0,0 \
+  --alsa-device default \
   --period-frames 256 \
-  --alsa-periods 3 \
+  --alsa-periods 4 \
   --wearable ble \
-  --wearable-leds 25,10,25 \
   --no-window
 ```
+*(When the strip is mounted along the sleeves, switch to `--wearable-mode limb` — or `--wearable-protocol full --wearable-mode limb --wearable-leds 25,10,25` with the extended firmware.)*
+
+---
+
+## Step 7b — Live Song Playback & Body Remixing on STM32MP257F-DK (`--song`)
+
+CV-DAW's C++20 `StemWorker` stores all 4 stereo stems compactly in `int16` (`4×` lower RAM — ~92 MB for a 4-minute song) and includes a **built-in phase-locked 4-stem WSOLA real-time time-stretcher** (`CV_DAW_WITH_RUBBERBAND=OFF`, `< 0.5%` Cortex-A35 CPU) plus a zero-allocation DJ Stutter / Tape-Stop / Per-Stem SVF Filter deck inside `AudioEngine`.
+
+1. **Prepare a 4-stem Song Pack on your Mac (or generate the built-in studio demo)**:
+   ```bash
+   # Generate the built-in 104 BPM A-minor 4-stem studio demo pack
+   .venv-mac/bin/python -m composer.remix_prep --demo songs/sunset_groove
+
+   # Or prepare ANY .wav / .mp3 / .m4a song (uses Demucs if installed, or fast pure-NumPy 4-stem split)
+   .venv-mac/bin/python -m composer.remix_prep my_song.mp3 -o songs/my_song
+
+   # Copy the prepared Song Pack folder onto the STM32MP257F-DK
+   scp -r songs/sunset_groove root@192.168.7.1:~/cv-daw/songs/
+   ```
+2. **Launch Live Body DJ Remix + "Join the Band" Stem Replacement on STM32MP257F-DK**:
+   ```bash
+   python3 -m composer.app --launch-engine \
+     --song songs/sunset_groove \
+     --pose-backend stai-npu \
+     --npu-model /usr/local/x-linux-ai/pose-estimation/models/yolov8n_pose/yolov8n_256_quant_pt_uf_pose_coco-st.nb \
+     --gstreamer "v4l2src device=/dev/video7 ! image/jpeg,width=320,height=240,framerate=30/1 ! jpegdec ! videoconvert ! video/x-raw,format=BGR ! queue max-size-buffers=1 leaky=downstream ! appsink drop=true max-buffers=1 sync=false" \
+     --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 \
+     --no-window
+   ```
+   *(Swap `--alsa-device plughw:0,0` for `--alsa-device default --alsa-periods 4` when playing over a Bluetooth A2DP speaker, or add `--no-stretch-stems` to lock the track to its native studio BPM.)*
 
 ---
 
@@ -210,7 +239,24 @@ python3 -m composer.app \
 | `Audio device initialization failed` | Run `aplay -l`, then pass `--alsa-device plughw:<card>,<dev> --period-frames 256 --alsa-periods 3`. Never use raw `hw:0,0` unless your codec natively supports `FLOAT_LE`. |
 | `No STAI NPU pose model found` | Run `find /usr/local -name "*.nb" -o -name "*.tflite"` and pass the exact file with `--npu-model <path>`. |
 | Camera won't open with `--camera 0` / USB webcam shows 2 `/dev/video*` nodes | Run `v4l2-ctl --list-devices`. On STM32MP257F-DK, `/dev/video0..6` are DCMIPP/VDEC/VENC hardware nodes, so a USB webcam (e.g. Logitech C920) lands on `/dev/video7` + `/dev/video8` (use the **first** node `/dev/video7` in `--gstreamer`; `/dev/video8` is UVC metadata only). |
-| Playing audio to a **Bluetooth A2DP speaker** (`bluetoothctl connect ...`) | Do **not** pass `plughw:0,0` (wired codec). Pass `--alsa-device default --period-frames 256 --alsa-periods 4` so ALSA routes through PipeWire/PulseAudio to the connected Bluetooth speaker. |
+| Playing audio to a **Bluetooth A2DP speaker** (`bluetoothctl connect ...`) | Pass `--alsa-device default --period-frames 256 --alsa-periods 4`. On OpenSTLinux 6.6 Scarthgap, `composer.app` auto-detects `[bluez5]` on `/run/user/0`, sets `PIPEWIRE_RUNTIME_DIR=/run/user/0` + `PIPEWIRE_LATENCY=256/48000`, and rescues `10%` default volume to `75%`. *(Plug wired speakers into HDMI audio-out `--alsa-device plughw:0,0` for `< 55 ms` total latency!)* |
+| Indoor USB webcam drops to ~16 FPS (e.g. Logitech C920) | `LatestCamera` now automatically sets `v4l2-ctl -c exposure_dynamic_framerate=0` to lock 30 FPS; also use `width=320,height=240` + `queue max-size-buffers=1 leaky=downstream` + `appsink drop=true max-buffers=1 sync=false` in `--gstreamer`. |
 | Low NPU pose detection rate in dim room | Improve frontal lighting or lower `min_valid_score` in `StaiMpuPoseTracker` (default `0.28`). |
 | Audio underruns (`xruns > 0`) | Use `--period-frames 256 --alsa-periods 3`, verify Core 1 `SCHED_FIFO` limits, and confirm `CV_DAW_VOICES_PER_LIMB=8` in the `audio-ready` startup line. |
-| BLE shirt `CV-DAW-SHIRT` not found | Run `bluetoothctl power on` and `bluetoothctl scan le` to confirm `CV-DAW-SHIRT` is advertising; if `hci0` is down on STM32MP257F-DK, run `rfkill unblock bluetooth && hciconfig hci0 up`. |
+| BLE shirt `Playera_LED_ESP32` (`38:18:2B:8A:F6:AA`) not found | Run `bluetoothctl power on` and `bluetoothctl scan le` to confirm `Playera_LED_ESP32` is advertising and not connected to another device; if `hci0` is down on STM32MP257F-DK, run `rfkill unblock bluetooth && hciconfig hci0 up`. Override MAC/name if needed via `--wearable-addr` / `--wearable-name`. |
+
+## Remezcla y verificación de despliegue
+
+La ruta generativa `composer.app` y la sesión de remezcla `composer.performance`
+comparten el adaptador de pose y el mismo motor C++20. Arranca una sesión a la vez.
+Los paquetes de ejecución son Python, NumPy, OpenCV y `stai_mpu` para la NPU.
+LiteRT o `tflite-runtime` se necesitan únicamente para la ruta TFLite por CPU.
+
+```sh
+sh tools/run-stm32.sh --pose-backend stai-npu --npu-model /ruta/al/modelo.nb --device /dev/videoN --offline-audio --seconds 20 --metrics artifacts/percepcion.json
+```
+
+Consulta [STM32_SETUP.md](../STM32_SETUP.md) para inventariar el PCM, probar ALSA
+y revisar la geometría y los xruns. El entorno macOS solo probó el backend
+mediante datos simulados.
+El modo `ensemble` con cámara o vídeo requiere MediaPipe multipose. MoveNet y YOLOv8-Pose mediante el adaptador STAI se usan con los modos individuales.

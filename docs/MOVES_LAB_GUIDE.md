@@ -37,6 +37,8 @@
 
 ---
 
+Recorded moves can have a sound profile beside their clips. For the JSON fields, hip-drop accents, and complexity scoring, see [Playing and voicing custom moves](CUSTOM_MOVES_FX.md).
+
 ## 2. Reading the Moves Lab HUD
 
 When running live, Moves Lab opens a clean OpenCV window with **zero audio engine overhead**:
@@ -166,7 +168,7 @@ After any diagnostic run (`composer.app ... --diagnose 30`), you can replay the 
 1. **On macOS (Live Performance)**:
    Once `models/dance_tcn.npz` exists, `composer.app` **auto-loads it automatically** (or pass `--tcn-model path/to/model.npz` / `--dtw-dir datasets/moves`):
    ```bash
-   .venv-mac/bin/python -m composer.app --mode camera --style house --launch-engine
+   .venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine
    ```
    Any custom move label recognized by Tier 2 triggers a musical 4-note genre-adapted harmonic bloom immediately (and you can map custom move IDs to dedicated instruments in [composer/brain.py](file:///Users/yucateco/workspace/copiloba-play-despacito/composer/brain.py)).
 

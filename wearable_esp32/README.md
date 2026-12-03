@@ -29,7 +29,7 @@ cd wearable_esp32
 pio run --target upload --target monitor
 ```
 
-Al encender, el ESP32 anuncia automáticamente por **BLE Low Energy** el nombre **`CV-DAW-SHIRT`** y también acepta exactamente los mismos comandos por **USB Serial (`115200`)** para pruebas rápidas en protoboard.
+Al encender, el ESP32 anuncia automáticamente por **BLE Low Energy** el nombre **`Playera_LED_ESP32`** (MAC por defecto `38:18:2B:8A:F6:AA`, RX UUID `6e400002-b5a3-f393-e0a9-e50e24dcca9e`) y acepta tanto paquetes BLE directos sin `\n` (`L0..24`, `R0..24`, `OFF`) como líneas terminadas en `\n` por BLE o **USB Serial (`115200`)** para pruebas rápidas en protoboard.
 
 ---
 
@@ -37,9 +37,10 @@ Al encender, el ESP32 anuncia automáticamente por **BLE Low Energy** el nombre 
 
 Cuando llegue el rollo WS2812B y midan cuántos LEDs quedan en **Brazo Izquierdo**, **Pecho/Espalda** y **Brazo Derecho** (por defecto `25, 10, 25` = `60` LEDs):
 
-1. Enciende el ESP32 y lanza el patrón de calibración desde tu Mac o la STM32MP257F-DK:
+1. Enciende el ESP32 y prueba el demo rítmico (`--protocol lr` por defecto) o el patrón de calibración (`--protocol full`) desde tu Mac o la STM32MP257F-DK:
    ```bash
-   python -m composer.wearable.cli --mode ble --leds 25,10,25 --test-segments
+   python -m composer.wearable.cli --mode ble --demo
+   python -m composer.wearable.cli --mode ble --protocol full --leds 25,10,25 --test-segments
    ```
    *(O escribe `CFG 25,10,25,1` y luego `TEST` en el Monitor Serie de Arduino).*
 2. Verás:

@@ -15,7 +15,8 @@ class StyleRegistry:
         loaded: list[StyleBlueprint] = []
         if self.presets_dir.is_dir():
             for path in sorted(self.presets_dir.glob('*.json')):
-                loaded.append(load_style_json(path))
+                if not path.name.startswith('.'):
+                    loaded.append(load_style_json(path))
         loaded.sort(key=lambda s: (s.order, s.key))
         self._styles = {style.key: style for style in loaded}
 
@@ -27,8 +28,8 @@ class StyleRegistry:
     def styles(self) -> dict[str, StyleBlueprint]:
         return dict(self._styles)
 
-    def get(self, name: str) -> StyleBlueprint:
-        key = (name or 'ambient').strip().lower()
+    def get(self, name: str | None) -> StyleBlueprint:
+        key = (name or ('lofi' if 'lofi' in self._styles else next(iter(self._styles), ''))).strip().lower()
         if key not in self._styles:
             raise ValueError(f'Estilo desconocido: {name!r}. Disponibles: {", ".join(self.keys)}')
         return self._styles[key]
@@ -46,7 +47,7 @@ STYLES = REGISTRY.styles
 STYLE_ORDER = REGISTRY.keys
 
 
-def get_style(name: str) -> StyleBlueprint:
+def get_style(name: str | None) -> StyleBlueprint:
     return REGISTRY.get(name)
 
 

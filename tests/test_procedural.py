@@ -7,8 +7,8 @@ from composer.procedural import quantize_gesture_frame, voice_lead
 
 class StudioPerformanceComposerTests(unittest.TestCase):
     def test_right_arm_zones_shift_melody_cleanly_by_musical_octave(self):
-        low_brain = Composer(seed=11, genre='ambient')
-        high_brain = Composer(seed=11, genre='ambient')
+        low_brain = Composer(seed=11, genre='lofi')
+        high_brain = Composer(seed=11, genre='lofi')
         low_notes, high_notes = [], []
         for n in range(180):
             ev_lo = low_brain.update(Features(energy=.55, right_height=.10), n * 1600, n / 30)
@@ -20,15 +20,15 @@ class StudioPerformanceComposerTests(unittest.TestCase):
         self.assertGreater(sum(high_notes) / len(high_notes), sum(low_notes) / len(low_notes) + 10.0)
 
     def test_auto_bpm_sync_latch_and_lock(self):
-        brain = Composer(seed=7, genre='house')
+        brain = Composer(seed=7, genre='synthwave')
         start_bpm = brain.bpm
         for n in range(120):
             brain.update(
-                Features(energy=.6, body_bpm=130.0, body_bpm_confidence=0.85, body_bpm_source='hip'),
+                Features(energy=.6, body_bpm=120.0, body_bpm_confidence=0.85, body_bpm_source='hip'),
                 n * 1600, n / 30,
             )
         self.assertTrue(brain.bpm_synced)
-        self.assertAlmostEqual(brain.bpm, 130.0, delta=1.5)
+        self.assertAlmostEqual(brain.bpm, 120.0, delta=1.5)
         self.assertNotAlmostEqual(brain.bpm, start_bpm, delta=2.0)
 
         locked_bpm = brain.bpm
@@ -40,15 +40,15 @@ class StudioPerformanceComposerTests(unittest.TestCase):
             )
         self.assertAlmostEqual(brain.bpm, locked_bpm, places=4)
 
-        brain2 = Composer(seed=7, genre='house')
+        brain2 = Composer(seed=7, genre='synthwave')
         for i in range(20):
             conf = 0.78 if i == 9 else 0.20
-            brain2.update(Features(energy=.5, body_bpm=128.0, body_bpm_confidence=conf, body_bpm_source='legs'), i * 1600, i / 30)
+            brain2.update(Features(energy=.5, body_bpm=119.0, body_bpm_confidence=conf, body_bpm_source='legs'), i * 1600, i / 30)
         self.assertTrue(brain2.bpm_synced)
         self.assertEqual(brain2.bpm_sync_source, 'legs')
 
     def test_head_torso_hip_macros_and_stillness_pad(self):
-        brain = Composer(seed=7, genre='ambient')
+        brain = Composer(seed=7, genre='lofi')
         c_neutral = brain.controls(Features(energy=.5, head_tilt=0.0, torso_lean=0.0, body_level=0.7))
         c_expressive = brain.controls(Features(energy=.5, head_tilt=0.8, torso_lean=0.8, body_level=0.2))
         self.assertGreater(c_expressive['pan'][1], c_neutral['pan'][1] + 0.3)
@@ -71,8 +71,8 @@ class StudioPerformanceComposerTests(unittest.TestCase):
         self.assertGreater(sum(high_chord[1:]), sum(low_chord[1:]))
 
     def test_head_tilt_harmony_and_shoulder_shrug_drop(self):
-        solo_brain = Composer(seed=7, genre='house')
-        harm_brain = Composer(seed=7, genre='house')
+        solo_brain = Composer(seed=7, genre='synthwave')
+        harm_brain = Composer(seed=7, genre='synthwave')
         solo_notes, harm_notes = [], []
         for n in range(90):
             solo_notes.extend(e for e in solo_brain.update(Features(energy=.65, head_tilt=0.0), n * 1600, n / 30) if e.kind == 0 and e.limb == 1)
@@ -80,7 +80,7 @@ class StudioPerformanceComposerTests(unittest.TestCase):
         self.assertGreaterEqual(len(harm_notes), int(len(solo_notes) * 1.7))
         self.assertTrue(harm_brain.head_harmony_active)
 
-        b = Composer(seed=7, genre='house')
+        b = Composer(seed=7, genre='synthwave')
         for n in range(25):
             b.update(Features(energy=.6, shoulder_lift=0.80), n * 1600, n / 30)
         self.assertEqual(b.section, 'BUILDUP')
@@ -89,7 +89,7 @@ class StudioPerformanceComposerTests(unittest.TestCase):
         self.assertTrue(any(e.kind == 0 and e.limb == 3 and e.note == 49 for e in drop_ev))
 
     def test_soundwave_riser_and_overhead_drop_translation(self):
-        brain = Composer(seed=7, genre='house')
+        brain = Composer(seed=7, genre='synthwave')
         brain.update(Features(energy=.5), 0, 0.0)
         ev_rise = brain.update(
             Features(energy=.6, soundwave_rise=0.75, moves=(MoveEvent('DOUBLE_ARM_RISE', 'both', 0.9, 0.75),)),

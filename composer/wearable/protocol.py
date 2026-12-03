@@ -17,11 +17,12 @@ NUS_SERVICE_UUID = '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
 NUS_RX_CHAR_UUID = '6e400002-b5a3-f393-e0a9-e50e24dcca9e'  # Host writes commands here (Write / WriteWithoutResponse)
 NUS_TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'  # ESP32 optional telemetry notify
 
-DEFAULT_DEVICE_NAME = 'CV-DAW-SHIRT'
+DEFAULT_DEVICE_NAME = 'Playera_LED_ESP32'
+DEFAULT_DEVICE_MAC = '38:18:2B:8A:F6:AA'
 
 STYLE_PALETTE_IDS: dict[str, int] = {
-    'ambient': 0,    # Cyan / Deep Violet aurora
-    'house': 1,      # Warm Gold / Magenta / Club Cyan
+    'unplugged': 0,  # Warm Acoustic Cedar & Candlelight Gold
+    'remix': 1,      # Live Remix Club Gold, Magenta & Cyan
     'lofi': 2,       # Cozy Amber / Rose Lo-Fi glow
     'latin': 3,      # Fiery Coral / Tropical Emerald
     'synthwave': 4,  # Neon Hot-Pink / Cyber Outrun Blue
@@ -112,7 +113,8 @@ def encode_fx(fx_code: str, intensity: float = 1.0) -> str:
       - `DR`        : Overhead Drop / Jump / Squat-Rise full-strip burst
       - `XC`        : X-Cross DJ Breakdown (arms dim, chest deep heartbeat)
       - `FR`        : Body Freeze crystal sparkle hold
-      - `KL` / `KR` : Left / Right Knee Stomp chest-to-shoulder bass pulse
+      - `KL` / `KR` : Left / Right Knee Stomp / Hip Drop chest-to-shoulder bass pulse
+      - `SD`        : Squat Dive underwater deep-ocean inward compression wave
       - `CU`        : Custom Tier 2 ML/DTW dance move prismatic spiral bloom
     """
     code = fx_code.strip().upper()[:2]

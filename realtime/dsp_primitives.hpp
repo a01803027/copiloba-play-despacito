@@ -112,6 +112,19 @@ public:
         level_ = 0.f;
     }
 
+    void retrigger() noexcept {
+        stage_ = Stage::attack;
+        level_ = std::min(level_, 0.38f);
+    }
+
+    void fast_release(float release_ms) noexcept {
+        float r_samp = std::max(1.f, sample_rate * release_ms * 0.001f);
+        release_coeff_ = std::exp(-9.210f / r_samp);
+        if (stage_ != Stage::off) {
+            stage_ = Stage::release;
+        }
+    }
+
     void off() noexcept {
         if (stage_ != Stage::off && stage_ != Stage::release) {
             stage_ = Stage::release;
@@ -325,16 +338,19 @@ struct Voice {
     uint8_t drum = 0;
     uint8_t proc_perc = 0;
 
+    float sample_rate_jitter = 1.f;
+    float drift_inc = 0.f;
     bool active = false;
     bool is_sample = false;
     bool is_sine = false;
     bool use_vfilt = false;
     bool use_waveguide = false;
+    bool is_drum_kit_voice = false;
 
     static bool is_procedural_percussion(uint8_t n) noexcept {
         return n == 37 || n == 39 || n == 41 || n == 45 || n == 48
             || n == 49 || n == 51 || n == 56 || n == 60 || n == 61
-            || n == 62 || n == 64 || n == 83;
+            || n == 62 || n == 64 || n == 70;
     }
 
     void start(
@@ -343,7 +359,8 @@ struct Voice {
         unsigned preset,
         const Wavetables& tables,
         SampleView asset,
-        bool is_drum_kit = false
+        bool is_drum_kit = false,
+        uint32_t rr_seq = 0
     ) noexcept {
         note = n;
         phase = 0.f;
@@ -354,10 +371,13 @@ struct Voice {
         age = 0;
         increment = tables.increments[n];
         band = uint8_t(tables.band_for(increment));
-        gain = velocity;
+        gain = is_drum_kit ? velocity * (0.65f + 0.35f * velocity) : velocity;
         preset_id = uint8_t(preset);
         drum = (preset == 6 || preset == 7) ? uint8_t(preset - 5) : 0;
-        noise = 1234567u + uint32_t(n) * 2654435761u;
+        noise = 1234567u + uint32_t(n) * 2654435761u + rr_seq * 1013904223u;
+        sample_rate_jitter = 1.f;
+        drift_inc = 0.f;
+        is_drum_kit_voice = is_drum_kit;
 
         proc_perc = (is_drum_kit && is_procedural_percussion(n)) ? n : 0;
         bool is_riser = (!is_drum_kit && preset >= 8 && n == 120);
@@ -365,6 +385,20 @@ struct Voice {
         is_sine = (preset == 1);
         sample = asset;
         active = !is_sample || (sample.samples && sample.frames);
+
+        if (is_drum_kit) {
+            uint32_t h = rr_seq * 747796405u + 2891336453u;
+            float jitter = float(h >> 8) * (2.f / 16777216.f) - 1.f;
+            sample_rate_jitter = 1.f + 0.018f * jitter;
+            gain = std::clamp(gain * (1.f + 0.04f * jitter), 0.05f, 1.0f);
+        } else if (preset >= 8 && !is_riser && !(preset >= 19 && preset <= 23)) {
+            float p_off = float(rr_seq & 7u) * 0.031f;
+            phase = p_off;
+            phase2 = std::fmod(0.17f + p_off * 1.3f, 1.f);
+            phase3 = std::fmod(0.61f + p_off * 1.7f, 1.f);
+            uint32_t dh = rr_seq * 2654435761u + 1597334677u;
+            drift_inc = (float(dh >> 8) / 16777216.f - 0.5f) * 0.0014f;
+        }
 
         mod_env = 1.0f;
         filt_env = 1.0f;
@@ -394,14 +428,17 @@ struct Voice {
             mod_env = 0.0f;
             phase3 = 0.0f;
         } else if (is_drum_kit) {
-            if (n == 42 || n == 37) {
+            if (n == 42 || n == 37 || n == 70) {
                 envelope.configure(0.8f, 48.f, 0.02f, 42.f);
                 max_age = uint32_t(0.10f * sample_rate);
-            } else if (n == 46 || n == 39 || n == 56 || n == 64) {
+            } else if (n == 46) {
+                envelope.configure(0.8f, 340.f, 0.06f, 220.f);
+                max_age = uint32_t(0.55f * sample_rate);
+            } else if (n == 39 || n == 56 || n == 64) {
                 envelope.configure(0.8f, 195.f, 0.08f, 180.f);
                 max_age = uint32_t(0.32f * sample_rate);
-            } else if (n == 49 || n == 51 || n == 83) {
-                envelope.configure(1.5f, 520.f, 0.04f, 320.f);
+            } else if (n == 49 || n == 51) {
+                envelope.configure(0.75f, 490.f, 0.025f, 300.f);
                 max_age = uint32_t(0.80f * sample_rate);
                 phase3 = 0.f;
                 mod_env = 0.f;
@@ -539,15 +576,6 @@ struct Voice {
                 filt_decay = 0.9996f;
                 filt_res = 0.85f;
             }
-        } else if (preset == 24) {
-            // Christmas Sleigh Bells & Celesta Chimes (Festive Easter Egg!)
-            envelope.configure(1.8f, 1150.f, 0.10f, 480.f);
-            max_age = uint32_t(2.6f * sample_rate);
-            use_vfilt = true;
-            filt_base = 2800.f;
-            filt_depth = 6200.f * velocity;
-            filt_decay = 0.99955f;
-            filt_res = 0.88f;
         } else {
             envelope.configure(3.f, 80.f, 0.55f, 120.f);
             max_age = 2 * sample_rate;
@@ -559,6 +587,44 @@ struct Voice {
             vfilt_r.coefficients(c0, filt_res);
         }
         envelope.on();
+    }
+
+    void reexcite(float velocity, const Wavetables& tables) noexcept {
+        (void)tables;
+        gain = std::clamp(std::max(gain * 0.55f, velocity), 0.1f, 1.0f);
+        if (preset_id == 19) {
+            wg_feedback = 0.9968f;
+            wg_damp = 0.34f + 0.30f * velocity;
+        } else if (preset_id == 20) {
+            wg_feedback = 0.9980f;
+            wg_damp = 0.58f + 0.32f * velocity;
+        } else if (preset_id == 21) {
+            wg_feedback = 0.9988f;
+            wg_damp = 0.62f + 0.28f * velocity;
+        } else if (preset_id == 22) {
+            wg_feedback = 0.9983f;
+            wg_damp = 0.42f + 0.40f * velocity;
+        } else {
+            wg_feedback = 0.9950f;
+            wg_damp = 0.24f + 0.22f * velocity;
+        }
+        float period = std::clamp(1.f / std::max(increment, 1.f / float(wg_size - 8)), 6.f, float(wg_size - 8));
+        uint32_t seed_len = std::min(wg_size, uint32_t(period) + 4u);
+        float smooth = (preset_id == 19) ? 0.42f : ((preset_id == 23) ? 0.55f : (0.18f + 0.20f * (1.f - velocity)));
+        float lp_seed = 0.f;
+        for (uint32_t i = 0; i < seed_len; ++i) {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            float w = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+            lp_seed = smooth * lp_seed + (1.f - smooth) * w;
+            float f_sin = std::sin(2.f * float(std::numbers::pi) * float(i) / period);
+            uint32_t idx = (wg_write + i) & (wg_size - 1);
+            wg_buf_[idx] = std::clamp(wg_buf_[idx] * 0.72f + 0.62f * (0.72f * lp_seed + 0.28f * f_sin), -2.0f, 2.0f);
+        }
+        age = 0;
+        filt_env = 1.0f;
+        envelope.retrigger();
     }
 
     void off() noexcept {
@@ -592,7 +658,24 @@ struct Voice {
                 return a + (b - a) * frac;
             };
             out = {read(0) * gain * env, read(1) * gain * env};
-            sample_position += bend_ratio;
+            if (is_drum_kit_voice && note == 46) {
+                float t = float(age) / float(sample_rate);
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                float w1 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+                body_z1 += 0.28f * (w1 - body_z1);
+                float air = (w1 - body_z1);
+                float ring = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
+                float tail = (0.68f * air + 0.32f * ring) * std::exp(-6.5f * t) * gain * env * 0.22f;
+                out.l += tail;
+                out.r -= tail * 0.85f;
+                phase += 0.089f;
+                phase2 += 0.137f;
+                if (phase >= 1.f) phase -= 1.f;
+                if (phase2 >= 1.f) phase2 -= 1.f;
+            }
+            sample_position += bend_ratio * sample_rate_jitter;
             if (!envelope.active()) {
                 active = false;
             }
@@ -646,7 +729,7 @@ struct Voice {
             // Expanded Real-Time Procedural Studio Percussion & Custom Move Beats (zero heap allocs):
             //   37: Rimshot, 39: Handclap, 41/45/48: Toms, 49: Crash, 51: Ride Bell,
             //   56: 808 Phonk/Funk Cowbell, 60/61: Bongo/Conga, 62: Baile Funk Tamborzao,
-            //   64: Phone Chime Beat, 83: Christmas Sleigh Jingle Bells!
+            //   64: Phone Chime Beat.
             float t = float(age) / float(sample_rate);
             noise ^= noise << 13;
             noise ^= noise >> 17;
@@ -654,28 +737,27 @@ struct Voice {
             float w1 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
 
             if (proc_perc == 49 || proc_perc == 51) {
+                const bool ride = proc_perc == 51;
                 noise ^= noise << 13;
                 noise ^= noise >> 17;
                 noise ^= noise << 5;
-                float w2 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
-                phase3 += 0.40f * (w1 - phase3);
-                mod_env += 0.40f * (w2 - mod_env);
-                float metal = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
-                if (proc_perc == 51) {
-                    // Ride Cymbal Bell: clear tuned bell ping + silky cymbal wash
-                    float bell = tables.oscillator(phase4, 0, true) * std::exp(-14.f * t) * 0.65f;
-                    phase4 += 880.f / float(sample_rate);
-                    if (phase4 >= 1.f) phase4 -= 1.f;
-                    float scale = env * gain * 0.42f;
-                    out = {(bell + phase3 * 0.22f + metal * 0.32f) * scale, (bell + mod_env * 0.22f - metal * 0.32f) * scale};
-                } else {
-                    float scale = env * gain * 0.38f;
-                    out = {(phase3 * 0.38f + metal * 0.36f) * scale, (mod_env * 0.38f - metal * 0.36f) * scale};
-                }
+                const float w2 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+                phase3 += 0.30f * (w1 - phase3);
+                mod_env += 0.30f * (w2 - mod_env);
+                const float edge = std::exp(-95.f * t);
+                const float wash = (1.f - std::exp(-80.f * t)) * std::exp(-(ride ? 6.f : 4.5f) * t);
+                const float metal = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
+                const float ping = tables.oscillator(phase4, 0, true) * std::exp(-17.f * t) * (ride ? 0.58f : 0.15f);
+                const float core = ping + 0.29f * metal * wash;
+                const float scale = env * gain * 0.54f;
+                out = {(core + (w1 - phase3) * (0.54f * edge + 0.32f * wash)) * scale,
+                       (core + (w2 - mod_env) * (0.54f * edge + 0.32f * wash)) * scale};
                 phase += 0.072f;
-                if (phase >= 1.f) phase -= 1.f;
                 phase2 += 0.113f;
+                phase4 += (ride ? 940.f : 1710.f) / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
                 if (phase2 >= 1.f) phase2 -= 1.f;
+                if (phase4 >= 1.f) phase4 -= 1.f;
             } else if (proc_perc == 37) {
                 // Crisp Woody Side-Stick / Rim Click
                 float wood = (0.62f * tables.oscillator(phase, 0, true) + 0.38f * tables.oscillator(phase2, 0, true))
@@ -696,16 +778,22 @@ struct Voice {
                 float v = std::tanh(1.9f * bp * (b1 + b2 + b3)) * env * gain * 0.66f;
                 out = {v, v * 0.94f};
             } else if (proc_perc == 41 || proc_perc == 45 || proc_perc == 48) {
-                // Studio Low / Mid / High Toms
-                float base_hz = (proc_perc == 41) ? 88.f : ((proc_perc == 45) ? 128.f : 176.f);
-                float hz = base_hz * (1.f + 0.72f * std::exp(-32.f * t));
-                float head = tables.oscillator(phase, 0, true) * std::exp(-10.f * t);
-                float stick = w1 * std::exp(-150.f * t) * 0.28f;
-                float pan_bias = (proc_perc == 48) ? -0.25f : ((proc_perc == 41) ? 0.25f : 0.f);
-                float v = std::tanh(1.65f * (head + stick)) * env * gain * 0.74f;
-                out = {v * (1.f - pan_bias * 0.4f), v * (1.f + pan_bias * 0.4f)};
+                // Damped fundamental and inharmonic membrane modes.
+                const float base = proc_perc == 41 ? 80.f : (proc_perc == 45 ? 120.f : 166.f);
+                const float hz = base * (1.f + 0.24f * std::exp(-58.f * t));
+                const float head = 0.75f * tables.oscillator(phase, 0, true) * std::exp(-8.f * t);
+                const float membrane = 0.24f * tables.oscillator(phase2, 0, true) * std::exp(-19.f * t)
+                    + 0.12f * tables.oscillator(phase4, 0, true) * std::exp(-33.f * t);
+                body_z1 += 0.25f * (w1 - body_z1);
+                const float stick = (w1 - body_z1) * std::exp(-145.f * t) * (0.16f + 0.23f * gain);
+                const float value = std::tanh(1.35f * (head + membrane + stick)) * env * gain * 0.91f;
+                out = {value, value};
                 phase += hz / float(sample_rate);
+                phase2 += 1.59f * hz / float(sample_rate);
+                phase4 += 2.14f * hz / float(sample_rate);
                 if (phase >= 1.f) phase -= 1.f;
+                if (phase2 >= 1.f) phase2 -= 1.f;
+                if (phase4 >= 1.f) phase4 -= 1.f;
             } else if (proc_perc == 56) {
                 // Classic 808 Phonk / Baile Funk Tuned Cowbell (540 Hz + 800 Hz metallic saturation!)
                 float sq1 = (phase < 0.5f) ? 1.f : -1.f;
@@ -741,26 +829,16 @@ struct Voice {
                 if (phase >= 1.f) phase -= 1.f;
                 phase2 += (f_chime * 2.0f) / float(sample_rate);
                 if (phase2 >= 1.f) phase2 -= 1.f;
-            } else if (proc_perc == 83) {
-                // Christmas Sleigh Jingle Bells ("ching-a-ling" double-shake metallic cluster!)
-                float shake = std::exp(-34.f * t) + ((t >= 0.055f) ? 0.68f * std::exp(-26.f * (t - 0.055f)) : 0.f);
-                float b1 = tables.oscillator(phase, 0, true);
-                float b2 = tables.oscillator(phase2, 0, true);
-                float b3 = tables.oscillator(phase4, 0, true);
-                body_z1 += 0.55f * (w1 - body_z1);
-                float air = w1 - body_z1;
-                float jingle = (0.34f * b1 + 0.30f * b2 + 0.26f * b3 + 0.32f * air) * shake * env * gain * 0.34f;
-                out = {jingle, -jingle * 0.85f};
-                phase += 2960.f / float(sample_rate);
-                if (phase >= 1.f) phase -= 1.f;
-                phase2 += 3951.f / float(sample_rate);
-                if (phase2 >= 1.f) phase2 -= 1.f;
-                phase4 += 5274.f / float(sample_rate);
-                if (phase4 >= 1.f) phase4 -= 1.f;
+            } else if (proc_perc == 70) {
+                // Maraca seeds resonate as short bursts of filtered noise.
+                mod_env += 0.19f * (w1 - mod_env);
+                const float grains = (age < 240 || (age >= 420 && age < 720)) ? 1.f : 0.42f;
+                const float shake = (w1 - mod_env) * grains * env * gain * 0.42f;
+                out = {shake, shake};
             }
         } else if (preset_id == 8) {
             // Warm Analog Unison Pad: lush stereo detuned saw/tri blend with gentle blooming filter.
-            float inc = std::min(increment * bend_ratio, 0.45f);
+            float inc = std::min(increment * bend_ratio * (1.f + drift_inc), 0.45f);
             filt_env += 0.00018f * (1.0f - filt_env);
             float saw_mix = 0.52f + 0.28f * gain;
             float tri_mix = 1.f - saw_mix;
@@ -804,7 +882,7 @@ struct Voice {
             if (phase3 >= 1.f) phase3 -= 1.f;
         } else if (preset_id == 10) {
             // Prophet / Diva Supersaw Lead: lush stereo detuned saws + warm triangle core + filter pluck.
-            float inc = std::min(increment * bend_ratio, 0.45f);
+            float inc = std::min(increment * bend_ratio * (1.f + drift_inc), 0.45f);
             mod_env *= 0.99970f;
             filt_env *= filt_decay;
 
@@ -826,7 +904,7 @@ struct Voice {
             if (phase3 >= 1.f) phase3 -= 1.f;
         } else if (preset_id == 11) {
             // Moog-Style Sub + Mid Bass: tight sine foundation + saturated resonant saw pluck.
-            float inc = std::min(increment * bend_ratio, 0.45f);
+            float inc = std::min(increment * bend_ratio * (1.f + drift_inc), 0.45f);
             filt_env *= filt_decay;
 
             float sub = tables.oscillator(phase, band, true);
@@ -922,7 +1000,7 @@ struct Voice {
             // Karplus-Strong / Extended Waveguide Plucked Strings (Presets 19..23):
             //   19: Nylon Guitar, 20: Steel Guitar, 21: Electric Guitar, 22: Electric/Slap Bass, 23: Upright Bass
             float inc = std::max(increment * bend_ratio, 1.f / float(wg_size - 8));
-            float period = std::clamp(1.f / inc, 4.f, float(wg_size - 8));
+            float period = std::clamp(1.f / inc - 0.45f, 4.f, float(wg_size - 8));
             float read_pos = float(wg_write) + float(wg_size) - period;
             uint32_t i0 = uint32_t(read_pos) & (wg_size - 1);
             uint32_t i1 = (i0 + 1u) & (wg_size - 1);
@@ -968,38 +1046,6 @@ struct Voice {
                 float scale = env * gain * 0.35f;
                 out = {sig * scale, r_str * scale};
             }
-        } else if (preset_id == 24) {
-            // Christmas Sleigh Bells & Celesta Chimes: sparkling bell harmonics + festive sleigh shimmer!
-            float inc = std::min(increment * bend_ratio, 0.45f);
-            float t = float(age) / float(sample_rate);
-            mod_env *= 0.99935f;
-            filt_env *= filt_decay;
-
-            unsigned b4 = tables.band_for(std::min(inc * 4.0f, 0.45f));
-            float fundamental = tables.oscillator(phase, band, true);
-            float octave = tables.oscillator(phase2, band, true) * 0.35f;
-            float bell_tine = tables.oscillator(phase3, b4, true) * (0.52f * mod_env * mod_env);
-
-            noise ^= noise << 13;
-            noise ^= noise >> 17;
-            noise ^= noise << 5;
-            float w = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
-            body_z1 += 0.52f * (w - body_z1);
-            float jingle_mod = 0.5f + 0.5f * std::sin(2.f * float(std::numbers::pi) * 18.f * t);
-            float sleigh_air = (w - body_z1) * std::exp(-7.5f * t) * jingle_mod * 0.18f;
-
-            float scale = env * gain * 0.30f;
-            out = {
-                (fundamental + octave + bell_tine + sleigh_air) * scale,
-                (fundamental + octave * 0.85f - bell_tine * 0.70f - sleigh_air * 0.80f) * scale,
-            };
-
-            phase += inc;
-            if (phase >= 1.f) phase -= 1.f;
-            phase2 += std::min(inc * 2.001f, 0.45f);
-            if (phase2 >= 1.f) phase2 -= 1.f;
-            phase3 += std::min(inc * 4.008f, 0.45f);
-            if (phase3 >= 1.f) phase3 -= 1.f;
         } else {
             float value = tables.oscillator(phase, band, is_sine) * env * gain * 0.18f;
             out = {value, value};
@@ -1031,8 +1077,19 @@ struct Voice {
 
 class VoicePool {
     std::array<Voice, voices_per_limb> voices_{};
+    uint32_t hit_counter_ = 0;
 
 public:
+    uint32_t active_count() const noexcept {
+        uint32_t count = 0;
+        for (const auto& v : voices_) {
+            if (v.active) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
     void note_on(
         uint8_t n,
         float value,
@@ -1041,6 +1098,27 @@ public:
         SampleView sample,
         bool is_drum_kit = false
     ) noexcept {
+        uint32_t seq = ++hit_counter_;
+
+        // True acoustic Hi-Hat choke group: Closed/Pedal Hat (42/44) chokes ringing Open Hat (46)!
+        if (is_drum_kit && (n == 42 || n == 44)) {
+            for (auto& v : voices_) {
+                if (v.active && v.note == 46) {
+                    v.envelope.fast_release(18.f);
+                }
+            }
+        }
+
+        // Sympathetic string re-excitation for Karplus-Strong plucked instruments (Presets 19..23).
+        if (!is_drum_kit && preset >= 19 && preset <= 23) {
+            for (auto& v : voices_) {
+                if (v.active && !v.envelope.releasing() && v.note == n && v.preset_id == preset) {
+                    v.reexcite(value, t);
+                    return;
+                }
+            }
+        }
+
         // Prefer: (1) free voice, (2) oldest releasing voice (quietest -> zero click), (3) oldest active voice.
         Voice* selected = nullptr;
         Voice* oldest_rel = nullptr;
@@ -1062,7 +1140,7 @@ public:
         if (!selected) {
             selected = oldest_rel ? oldest_rel : oldest_any;
         }
-        selected->start(n, value, preset, t, sample, is_drum_kit);
+        selected->start(n, value, preset, t, sample, is_drum_kit, seq);
     }
 
     void note_off(uint8_t n) noexcept {

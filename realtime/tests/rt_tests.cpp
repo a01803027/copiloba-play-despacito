@@ -402,7 +402,7 @@ int main() {
         CHECK(local->telemetry.invalid_commands.load() == 0);
     }
 
-    // 13. Real Acoustic/Band Instruments (Presets 18..24) & Expanded Percussion (37..83) with zero allocs
+    // 13. Real Acoustic/Band Instruments (Presets 18..23) & Expanded Percussion (37..70) with zero allocs
     {
         auto local = std::make_unique<SharedMemory>();
         auto bus = std::make_unique<StemBus>();
@@ -415,18 +415,18 @@ int main() {
         AudioEngine e(*local, *tables, kit, *bus);
 
         // Verify Grand Piano (18), Nylon Guitar (19), Steel Guitar (20), Electric Guitar (21),
-        // Electric/Slap Bass (22), Upright Bass (23), and Christmas Sleigh Bells & Celesta (24).
-        for (uint8_t pid = 18; pid <= 24; ++pid) {
+        // Electric/Slap Bass (22), Upright Bass (23).
+        for (uint8_t pid = 18; pid <= 23; ++pid) {
             LimbID limb = LimbID(pid % 3);
             CHECK(local->commands.try_push({limb, EventType::PRESET_CHANGE, pid, 0, 0.f, 0}));
             CHECK(local->commands.try_push({limb, EventType::NOTE_ON, uint8_t(40 + (pid - 18) * 5), 0, 0.88f, 0}));
         }
         // Verify Drum Kit assigned to ANY limb + all new percussion articulations (including Cowbell 56,
-        // Tamborzao 62, Phone Beat 64, and Sleigh Bells 83).
+        // Tamborzao 62, Phone Beat 64, and Maracas 70).
         CHECK(local->commands.try_push({LimbID::R_LEG, EventType::PRESET_CHANGE, 14, 0, 0.f, 0}));
         for (uint8_t p_note : {uint8_t(37), uint8_t(39), uint8_t(41), uint8_t(45), uint8_t(48),
                                uint8_t(51), uint8_t(56), uint8_t(60), uint8_t(61), uint8_t(62),
-                               uint8_t(64), uint8_t(83)}) {
+                               uint8_t(64), uint8_t(70)}) {
             CHECK(local->commands.try_push({LimbID::R_LEG, EventType::NOTE_ON, p_note, 0, 0.90f, 0}));
         }
 
@@ -442,6 +442,73 @@ int main() {
         }
         CHECK(inst_peak > 1e-2f);
         CHECK(local->telemetry.invalid_commands.load() == 0);
+    }
+
+    // 14. Open-Hat choke, sympathetic waveguide string re-excitation, & StemBus filter/DJ stutter deck (zero allocs)
+    {
+        auto local = std::make_unique<SharedMemory>();
+        auto bus = std::make_unique<StemBus>();
+        std::array<float, 2048> hit{};
+        hit.fill(0.35f);
+        std::array<SampleView, 4> kit{{
+            {hit.data(), 1024, 2}, {hit.data(), 1024, 2},
+            {hit.data(), 1024, 2}, {hit.data(), 1024, 2},
+        }};
+        AudioEngine e(*local, *tables, kit, *bus);
+
+        // (a) Sympathetic Karplus-Strong string re-excitation keeps 1 voice active on repeated same-note pluck.
+        CHECK(local->commands.try_push({LimbID::L_ARM, EventType::PRESET_CHANGE, 20, 0, 0.f, 0}));
+        CHECK(local->commands.try_push({LimbID::L_ARM, EventType::NOTE_ON, 52, 0, 0.80f, 0}));
+        no_allocations = true;
+        e.processBlock(output.data(), 128);
+        no_allocations = false;
+        CHECK(e.active_voices(0) == 1);
+        CHECK(local->commands.try_push({LimbID::L_ARM, EventType::NOTE_ON, 52, 0, 0.90f, 0}));
+        no_allocations = true;
+        e.processBlock(output.data(), 128);
+        no_allocations = false;
+        CHECK(e.active_voices(0) == 1);
+
+        // (b) Open Hi-Hat (46) chokes cleanly when Closed Hi-Hat (42) triggers on drum kit preset 13.
+        CHECK(local->commands.try_push({LimbID::R_LEG, EventType::PRESET_CHANGE, 13, 0, 0.f, 0}));
+        CHECK(local->commands.try_push({LimbID::R_LEG, EventType::NOTE_ON, 46, 0, 0.85f, 0}));
+        no_allocations = true;
+        e.processBlock(output.data(), 128);
+        no_allocations = false;
+        CHECK(local->commands.try_push({LimbID::R_LEG, EventType::NOTE_ON, 42, 0, 0.85f, 0}));
+        for (unsigned i = 0; i < 16; ++i) {
+            no_allocations = true;
+            e.processBlock(output.data(), 128);
+            no_allocations = false;
+        }
+
+        // (c) StemBus low-pass filter dive + DJ stutter roll (16) + deterministic set-mute (20..23) + restart (18).
+        bus->enabled.store(1);
+        local->controls.stem_volumes[2].store(0.85f);  // Vocals -> bus 1
+        local->controls.limb_filter_cutoff[1].store(420.f);
+        CHECK(local->commands.try_push({LimbID::MASTER, EventType::STEM_MUTE, 20, 0, 1.f, 0}));  // mute drums
+        CHECK(local->commands.try_push({LimbID::MASTER, EventType::STEM_MUTE, 16, 0, 0.25f, 0})); // 1/4-beat roll
+        CHECK(local->commands.try_push({LimbID::MASTER, EventType::STEM_MUTE, 18, 0, 0.f, 0}));   // restart req
+        for (unsigned blk = 0; blk < 12; ++blk) {
+            for (unsigned i = 0; i < 128; ++i) {
+                StemFrame sf{};
+                float sig = 0.45f * std::sin(2.f * float(std::numbers::pi) * 6000.f * float(blk * 128 + i) / float(sample_rate));
+                sf.stem[2] = {sig, sig};
+                CHECK(bus->frames.try_push(sf));
+            }
+            if (blk == 6) {
+                CHECK(local->commands.try_push({LimbID::MASTER, EventType::STEM_MUTE, 16, 0, 0.f, 0})); // release roll
+            }
+            no_allocations = true;
+            e.processBlock(output.data(), 128);
+            no_allocations = false;
+            for (float v : output) {
+                CHECK(finite(v) && std::abs(v) <= 1.f);
+            }
+        }
+        CHECK(bus->restart_count.load() == 1);
+        CHECK(local->telemetry.invalid_commands.load() == 0);
+        CHECK(local->telemetry.stem_starved_frames.load() == 0);
     }
 
 #ifdef __linux__

@@ -1,5 +1,5 @@
 [Unit]
-Description=CV-DAW miniaudio ALSA engine (Modules 4 and 5)
+Description=CV-DAW miniaudio ALSA engine (example for supervised deployments)
 After=sound.target
 Wants=sound.target
 
@@ -8,11 +8,8 @@ Type=simple
 User=cvdaw
 Group=audio
 WorkingDirectory=/opt/cvdaw
-ExecStart=/opt/cvdaw/realtime/build/cv-daw-engine
-# Main/control/stem work inherits core 0. The actual audio pthread pins itself to 1.
-CPUAffinity=0
-LimitRTPRIO=95
-LimitMEMLOCK=infinity
+EnvironmentFile=/etc/default/cv-daw-engine
+ExecStart=/opt/cvdaw/realtime/build-stm32/cv-daw-engine --alsa-device ${CV_DAW_ALSA_DEVICE}
 Restart=no
 TimeoutStopSec=5
 

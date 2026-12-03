@@ -49,7 +49,13 @@ class CoreBodyConductor:
         self._prev_hip_sign = 0
         self._last_hip_t = -1e9
         self._last_bounce_t = -1e9
+        self._prev_r_arm_zone = -1
+        self._prev_l_arm_zone = -1
+        self._last_r_arm_t = -1e9
+        self._last_l_arm_t = -1e9
         self._prev_chord_notes: tuple[int, ...] = ()
+        self.last_call_degrees: tuple[int, ...] = ()
+        self.last_call_frame: int = -1
 
     @staticmethod
     def rhythm_intent(features: Features) -> float:
@@ -92,6 +98,7 @@ class CoreBodyConductor:
             return []
 
         events: list[Event] = []
+        call_degs: list[int] = []
         hit_frame = frame + MOVE_HIT_CUSHION_FRAMES
         deg = chord_spec.degree
         scale = style.scale
@@ -107,7 +114,9 @@ class CoreBodyConductor:
             vel = clamp(0.40 + abs(nod_v) / 3.8, 0.38, 0.84)
             if lead_limb is not None:
                 # Pitch follows head_pitch (looking up = sparkling upper octave, down = warm mid)!
-                nod_deg = deg + (7 if features.head_pitch >= 0.36 else (4 if nod_v > 0 else 2))
+                nod_off = 7 if features.head_pitch >= 0.36 else (4 if nod_v > 0 else 2)
+                nod_deg = deg + nod_off
+                call_degs.append(nod_off)
                 midi = max(55, min(91, degree_to_midi(nod_deg, max(58, base + 12), scale)))
                 dur = int(RATE * 0.38)
                 events.extend((
@@ -123,6 +132,7 @@ class CoreBodyConductor:
                 # Consonant chord-tone dyad (3rd + 5th on right tilt, 5th + Octave on left tilt)!
                 d1 = 2 if tilt_zone > 0 else 4
                 d2 = d1 + (2 if abs(tilt_zone) == 1 else 5)
+                call_degs.extend((d1, d2))
                 m1 = max(55, min(89, degree_to_midi(deg + d1, max(58, base + 12), scale)))
                 m2 = max(58, min(92, degree_to_midi(deg + d2, max(58, base + 12), scale)))
                 dur = int(RATE * 0.50)
@@ -221,6 +231,42 @@ class CoreBodyConductor:
             if drum_limb is not None and features.hip_bounce_vel < 0:
                 events.append(Event(drum_limb, 0, 42, vel_b * 0.72, hit_frame))
 
+        # --- 5) ARMS (Band Mode): Immediate 3.3 ms In-Key Limb Feedback on Brisk Arm Sweeps ---
+        if play_mode == 'band' and not features.moves:
+            r_zone = int(clamp(features.right_height, 0.0, 0.999) * 6)
+            if self._prev_r_arm_zone >= 0 and r_zone != self._prev_r_arm_zone and features.right_speed >= 1.25 and (seconds - self._last_r_arm_t) >= 0.18:
+                self._last_r_arm_t = seconds
+                if lead_limb is not None:
+                    pent = (0, 2, 4, 5, 7, 9)
+                    call_degs.append(pent[r_zone])
+                    m_lead = max(55, min(91, degree_to_midi(deg + pent[r_zone], max(58, base + 12), scale)))
+                    v_r = clamp(0.46 + features.right_speed / 5.5, 0.46, 0.88)
+                    dur_r = int(RATE * 0.32)
+                    events.extend((
+                        Event(lead_limb, 0, m_lead, v_r, hit_frame),
+                        Event(lead_limb, 1, m_lead, 0.0, hit_frame + dur_r),
+                    ))
+            self._prev_r_arm_zone = r_zone
+
+            l_zone = int(clamp(features.left_height, 0.0, 0.999) * 5)
+            if self._prev_l_arm_zone >= 0 and l_zone != self._prev_l_arm_zone and features.left_speed >= 1.25 and (seconds - self._last_l_arm_t) >= 0.22:
+                self._last_l_arm_t = seconds
+                if chord_limb is not None:
+                    c1 = max(48, min(82, degree_to_midi(deg + l_zone * 2, base, scale)))
+                    c2 = max(52, min(86, degree_to_midi(deg + l_zone * 2 + 2, base, scale)))
+                    v_l = clamp(0.42 + features.left_speed / 6.0, 0.42, 0.80)
+                    dur_l = int(RATE * 0.40)
+                    events.extend((
+                        Event(chord_limb, 0, c1, v_l, hit_frame),
+                        Event(chord_limb, 1, c1, 0.0, hit_frame + dur_l),
+                        Event(chord_limb, 0, c2, v_l * 0.85, hit_frame + 360),
+                        Event(chord_limb, 1, c2, 0.0, hit_frame + dur_l),
+                    ))
+            self._prev_l_arm_zone = l_zone
+
+        if call_degs:
+            self.last_call_degrees = tuple(call_degs)
+            self.last_call_frame = hit_frame
         return events
 
     @staticmethod

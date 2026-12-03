@@ -4,21 +4,29 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 from pathlib import Path
+import re
 import selectors
+import shutil
 import subprocess
 import sys
 import time
 from .cameras import resolve_camera
 from .diagnose import write_report
-from .features import FeatureExtractor, mock_features
+from .features import FeatureExtractor, Features, mock_features
 from .ipc import Bridge
 from .modes import AIR_INSTRUMENTS, EXTENDED_STYLE_ORDER, PLAY_MODES, PerformanceController
+from .modes.air_instruments import AirPose, AirSettings, demo_landmarks
+from .modes.ensemble import Ensemble
+from .modes.instruments import parse_limb_assignment
 from .moves import CANONICAL_JOINTS
+from .remix import load_song_pack
+from .tracker import PoseTracker
 from .recorder import SessionRecorder
 from .ui import draw_hud, handle_window_key
 from .vision import AsyncPoseWorker, LatestCamera, create_pose_backend
-from .wearable import DEFAULT_DEVICE_NAME, create_shirt_orchestrator
+from .wearable import DEFAULT_DEVICE_MAC, DEFAULT_DEVICE_NAME, create_shirt_orchestrator
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,8 +39,113 @@ def default_build_dir():
     return fallback if fallback.is_dir() else preferred
 
 
+def _resolve_linux_audio_env(args) -> dict[str, str] | None:
+    """Configure low-latency PipeWire quantum & route ALSA `default` to active BlueZ A2DP speakers."""
+    if not sys.platform.startswith('linux') or args.offline_audio:
+        return None
+    alsa_dev = (getattr(args, 'alsa_device', None) or 'default').strip()
+    if alsa_dev not in ('default', 'pipewire'):
+        return None
+
+    period = int(getattr(args, 'period', None) or getattr(args, 'period_frames', None) or 256)
+    child_env = os.environ.copy()
+    child_env.setdefault('PIPEWIRE_LATENCY', f'{period}/48000')
+    if os.environ.get('PIPEWIRE_RUNTIME_DIR'):
+        return child_env
+
+    wpctl = shutil.which('wpctl')
+    if not wpctl:
+        return child_env
+
+    uid_dir = f'/run/user/{os.geteuid()}'
+    xdg_dir = os.environ.get('XDG_RUNTIME_DIR', '')
+    candidates: list[str] = []
+    for d in (uid_dir, '/run/user/0', '/run/user/1000', xdg_dir):
+        if d and d not in candidates and Path(d, 'pipewire-0').exists():
+            candidates.append(d)
+
+    fallback_dir: str | None = None
+    for runtime_dir in candidates:
+        probe_env = os.environ.copy()
+        probe_env['XDG_RUNTIME_DIR'] = runtime_dir
+        probe_env['PIPEWIRE_RUNTIME_DIR'] = runtime_dir
+        try:
+            res = subprocess.run(
+                [wpctl, 'status'],
+                env=probe_env,
+                capture_output=True,
+                text=True,
+                timeout=1.5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if res.returncode == 0 and 'Sinks:' in (res.stdout or '') and fallback_dir is None:
+            fallback_dir = runtime_dir
+        if '[bluez5]' not in (res.stdout or ''):
+            continue
+
+        dev_m = re.search(r'\b\d+\.\s+(.+?)\s+\[bluez5\]', res.stdout)
+        bt_name = dev_m.group(1).strip() if dev_m else 'Bluetooth Speaker'
+        sinks_block = res.stdout.split('Sinks:', 1)[1].split('Sources:', 1)[0] if 'Sinks:' in res.stdout else ''
+        if dev_m and sinks_block:
+            sink_m = re.search(r'(\*?)\s*(\d+)\.\s+' + re.escape(bt_name), sinks_block)
+            if sink_m and sink_m.group(1) != '*':
+                subprocess.run([wpctl, 'set-default', sink_m.group(2)], env=probe_env, timeout=1.0, check=False)
+
+        try:
+            vol_res = subprocess.run(
+                [wpctl, 'get-volume', '@DEFAULT_AUDIO_SINK@'],
+                env=probe_env,
+                capture_output=True,
+                text=True,
+                timeout=1.0,
+                check=False,
+            )
+            vol_m = re.search(r'Volume:\s*([0-9.]+)', vol_res.stdout or '')
+            if vol_m and float(vol_m.group(1)) <= 0.20:
+                subprocess.run([wpctl, 'set-volume', '@DEFAULT_AUDIO_SINK@', '0.75'], env=probe_env, timeout=1.0, check=False)
+            if 'MUTED' in (vol_res.stdout or ''):
+                subprocess.run([wpctl, 'set-mute', '@DEFAULT_AUDIO_SINK@', '0'], env=probe_env, timeout=1.0, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+        child_env['PIPEWIRE_RUNTIME_DIR'] = runtime_dir
+        print(
+            f'[Audio] Bluetooth A2DP "{bt_name}" activo en PipeWire ({runtime_dir}, '
+            f'PIPEWIRE_LATENCY={child_env["PIPEWIRE_LATENCY"]})',
+            flush=True,
+        )
+        return child_env
+    if fallback_dir is not None:
+        child_env['PIPEWIRE_RUNTIME_DIR'] = fallback_dir
+    return child_env
+
+
 def start_engine(args):
     command = [str(Path(args.engine).resolve()), '--profile']
+    if getattr(args, 'performance', False):
+        command += ['--performance', str(args.bpm)]
+        if args.stems:
+            command += ['--stems', str(args.bpm), *(str(Path(stem).resolve()) for stem in args.stems)]
+            if args.follow_bounce:
+                command += ['--stretch-stems']
+        if args.samples:
+            command += ['--samples', *(str(Path(sample).resolve()) for sample in args.samples)]
+    elif getattr(args, 'song_pack', None) is not None:
+        pack = args.song_pack
+        command += ['--stems', f'{pack.bpm:.2f}', *(str(p) for p in pack.stem_paths())]
+        if not getattr(args, 'tempo_lock', False) and not getattr(args, 'no_stretch_stems', False):
+            command += ['--stretch-stems']
+    if sys.platform == 'linux' and not args.offline_audio:
+        for attr, flag in (('period', '--period'),
+                           ('periods', '--periods'), ('audio_cpu', '--audio-cpu'),
+                           ('fifo_priority', '--fifo-priority')):
+            value = getattr(args, attr, None)
+            if value is not None:
+                command += [flag, str(value)]
+        if getattr(args, 'mlock', False):
+            command += ['--mlock']
     if args.offline_audio:
         command += ['--offline', str(math.ceil((args.seconds + 5 if args.seconds else 3600) * 375))]
         if args.record:
@@ -43,7 +156,7 @@ def start_engine(args):
     if getattr(args, 'live_record', None) and not args.offline_audio:
         Path(args.live_record).parent.mkdir(parents=True, exist_ok=True)
         command += ['--live-record', str(args.live_record)]
-    if getattr(args, 'alsa_device', None):
+    if getattr(args, 'alsa_device', None) and not args.offline_audio:
         command += ['--alsa-device', str(args.alsa_device)]
     if getattr(args, 'period_frames', None):
         command += ['--period-frames', str(args.period_frames)]
@@ -53,9 +166,10 @@ def start_engine(args):
         command += ['--strict-alsa']
     if getattr(args, 'strict_rt', False):
         command += ['--strict-rt']
-    if args.seconds and not args.offline_audio:
+    if args.seconds and not args.offline_audio and not getattr(args, 'performance', False):
         command += ['--seconds', str(args.seconds + 10)]
-    process = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, bufsize=1)
+    engine_env = _resolve_linux_audio_env(args)
+    process = subprocess.Popen(command, cwd=ROOT, env=engine_env, stdout=subprocess.PIPE, text=True, bufsize=1)
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
     deadline = time.monotonic() + 15
@@ -87,19 +201,39 @@ def _clear_one_shots(features):
     return features
 
 
+def add_linux_audio_options(parser):
+    if sys.platform == 'linux':
+        parser.add_argument('--period', type=int, help='Frames solicitados por período (128 por defecto)')
+        parser.add_argument('--periods', type=int, help='Períodos solicitados (2 por defecto)')
+        parser.add_argument('--audio-cpu', type=int, help='CPU comprobada para el hilo ALSA')
+        parser.add_argument('--fifo-priority', type=int, help='Prioridad SCHED_FIFO del hilo ALSA')
+        parser.add_argument('--mlock', action='store_true', help='Solicita mlockall en el motor')
+
+
 def _build_parser():
     p = argparse.ArgumentParser(description='CV-DAW — Instrumento musical interactivo por movimientos y danza')
     p.add_argument('--mode', choices=('mock', 'camera', 'video'), default='camera')
-    p.add_argument('--genre', '--style', dest='genre', choices=EXTENDED_STYLE_ORDER, default='house',
-                   help='Estilo inicial (1-8 o N/P en vivo; incluye unplugged y funk_band)')
-    p.add_argument('--play-mode', choices=PLAY_MODES, default='band',
-                   help='Modo de juego: band (banda cuerpo completo), limbs (instrumento por extremidad), air (Air Guitar/Piano/Drums)')
+    p.add_argument('--genre', '--style', dest='genre', choices=EXTENDED_STYLE_ORDER, default=EXTENDED_STYLE_ORDER[0],
+                   help='Estilo inicial; N/P cambia en vivo')
+    p.add_argument('--play-mode', choices=(*PLAY_MODES, 'remix', 'ensemble'), default=None,
+                   help='Modo de juego: band (banda cuerpo completo), limbs (4 extremidades), air (Air Guitar/Piano/Drums), remix (remezcla canción con --song), ensemble (hasta 4 personas)')
+    p.add_argument('--song', type=Path, default=None,
+                   help='Song Pack (carpeta con 4 stems + song.json) o archivo .wav/.mp3 para remezclar en vivo')
+    p.add_argument('--no-stretch-stems', action='store_true',
+                   help='Reproduce stems a su BPM original fijo sin time-stretching')
+    p.add_argument('--fast-split', action='store_true',
+                   help='Usa separador NumPy ultrarrápido al abrir un archivo de audio único con --song')
+    p.add_argument('--ensemble-players', type=int, choices=range(1, 5), default=4,
+                   help='Número máximo de personas en ensamble (1-4, por defecto 4)')
     p.add_argument('--limb-presets', default=None,
-                   help='Instrumentos L_ARM,R_ARM,L_LEG,R_LEG para --play-mode limbs (ej. piano,electric_guitar,electric_bass,drums)')
+                   help='Instrumentos L_ARM,R_ARM,L_LEG,R_LEG para --play-mode limbs (ej. nylon_guitar,electric_guitar,synth,drums)')
     p.add_argument('--air-instrument', choices=AIR_INSTRUMENTS, default='guitar',
                    help='Instrumento principal para --play-mode air (guitar, piano, drums)')
-    p.add_argument('--christmas', action='store_true',
-                   help='Activa Easter Egg navideño (Cascabeles + Celesta; también con tecla J en vivo)')
+    p.add_argument('--ensemble-instruments', help='Instrumentos por puesto: congas,guitar,piano,drums (sin repetir)')
+    p.add_argument('--piano-width', type=float, default=2.4, help='Ancho del piano en longitudes de torso (1-4)')
+    p.add_argument('--piano-octaves', type=int, choices=range(1, 5), default=3)
+    p.add_argument('--air-sensitivity', type=float, default=1.0, help='Sensibilidad de gesto Air y ensamble (0.5-2)')
+    p.add_argument('--air-diagnostics', action='store_true', help='Muestra la ultima cuerda disparada')
     p.add_argument('--video', type=Path)
     p.add_argument('--camera', type=int, default=None, help='Índice de cámara (por defecto webcam integrada)')
     p.add_argument('--gstreamer', type=str, default=None, help='Pipeline GStreamer opcional (e.g. STM32MP257F-DK CSI/V4L2)')
@@ -109,8 +243,8 @@ def _build_parser():
                    help='Ruta al modelo MoveNet INT8 (.nb/.tflite) para STM32 NPU o TFLite')
     p.add_argument('--pose-model', choices=('lite', 'full'), default='lite',
                    help='Modelo MediaPipe Pose (.task) — lite (30-60 FPS) por defecto')
-    p.add_argument('--inference-width', type=int, default=320,
-                   help='Ancho de entrada para inferencia Pose (320px = máxima velocidad, 0 = nativo)')
+    p.add_argument('--inference-width', type=int, default=None,
+                   help='Ancho de entrada para inferencia Pose (320px individual, 640px ensamble, 0 = nativo)')
     p.add_argument('--tcn-model', type=Path, default=None,
                    help='Modelo Tier 2 pure-NumPy TCN (.npz) opcional (auto-carga models/dance_tcn.npz si existe)')
     p.add_argument('--dtw-dir', type=Path, default=None,
@@ -131,6 +265,7 @@ def _build_parser():
     p.add_argument('--library', default=str(build_dir / f'libcv_daw_ipc.{suffix}'))
     p.add_argument('--offline-audio', action='store_true', help='Prueba sin dispositivo de audio')
     p.add_argument('--record', help='WAV offline con IPC y compositor Python')
+    p.add_argument('--live-record', metavar='ARCHIVO.wav', help='Guarda la mezcla en WAV mientras tocas')
     p.add_argument('--diagnose', nargs='?', const=15.0, type=float, default=None,
                    help='Graba sesión de diagnóstico en vivo (WAV + JSONL + reporte .md)')
     p.add_argument('--diagnose-dir', type=Path, default=ROOT / 'artifacts')
@@ -140,19 +275,53 @@ def _build_parser():
                    help='Sincroniza playera LED ESP32 (ble = BLE Low Energy NUS, serial = USB, mock = consola)')
     p.add_argument('--wearable-name', default=DEFAULT_DEVICE_NAME,
                    help=f'Nombre BLE del ESP32 (por defecto: {DEFAULT_DEVICE_NAME})')
-    p.add_argument('--wearable-addr', default=None, help='Dirección MAC/UUID BLE explícita opcional')
+    p.add_argument('--wearable-addr', default=DEFAULT_DEVICE_MAC,
+                   help=f'Dirección MAC/UUID BLE del ESP32 (por defecto: {DEFAULT_DEVICE_MAC})')
+    p.add_argument('--wearable-protocol', choices=('lr', 'full'), default='lr',
+                   help='Protocolo BLE ESP32: lr = L0..24/R0..24/OFF (firmware actual), full = S.../FX.../CFG')
+    p.add_argument('--wearable-mode', choices=('music', 'limb'), default='music',
+                   help='Modo de luces: music = toda la tira sigue el beat y la música, limb = altura por brazo')
     p.add_argument('--wearable-port', default=None, help='Puerto USB Serial para --wearable serial')
     p.add_argument('--wearable-leds', default='25,10,25',
                    help='Conteo de LEDs brazo_izq,pecho,brazo_der (por defecto: 25,10,25)')
     p.add_argument('--wearable-no-reverse-left', action='store_true',
                    help='Desactiva la inversión hombro->muñeca del brazo izquierdo')
+    add_linux_audio_options(p)
     return p
 
 
 def main():
     parser = _build_parser()
     args = parser.parse_args()
-    args.live_record = None
+    song_pack = None
+    if args.song is not None:
+        try:
+            song_pack = load_song_pack(args.song, fast_split=args.fast_split)
+        except Exception as exc:
+            parser.error(f'No se pudo cargar --song {args.song}: {exc}')
+    args.song_pack = song_pack
+    if args.play_mode is None:
+        args.play_mode = 'remix' if song_pack is not None else 'band'
+    if args.play_mode == 'remix' and song_pack is None:
+        parser.error('--play-mode remix requiere --song <carpeta_song_pack_o_archivo_audio>')
+    multiplayer = args.play_mode == 'ensemble'
+    if not 1.0 <= args.piano_width <= 4.0 or not 0.5 <= args.air_sensitivity <= 2.0:
+        parser.error('--piano-width admite 1-4 y --air-sensitivity admite 0.5-2')
+    settings = AirSettings(args.piano_width, args.piano_octaves, args.air_sensitivity, args.air_diagnostics)
+    assignments = args.ensemble_instruments.split(',') if args.ensemble_instruments else None
+    if assignments is not None:
+        assignments = [role.strip().lower() for role in assignments]
+    if args.limb_presets is not None:
+        try:
+            parse_limb_assignment(args.limb_presets)
+        except ValueError as exc:
+            parser.error(str(exc))
+    if multiplayer and args.mode != 'mock' and args.pose_backend not in ('auto', 'mediapipe', 'stai-npu', 'movenet-tflite'):
+        parser.error('ensemble requiere MediaPipe o YOLOv8-Pose (stai-npu / movenet-tflite)')
+    if args.inference_width is None:
+        args.inference_width = 640 if multiplayer else 320
+    if args.live_record and (not args.launch_engine or args.offline_audio or args.diagnose is not None or args.record):
+        parser.error('--live-record requiere --launch-engine en vivo y una sola ruta de grabación')
     diag_jsonl = diag_wav = None
 
     if args.diagnose is not None:
@@ -193,12 +362,18 @@ def main():
         args.seed,
         genre=args.genre,
         tempo_lock=args.tempo_lock,
-        play_mode=args.play_mode,
+        play_mode='band' if multiplayer else args.play_mode,
         limb_presets=args.limb_presets,
         air_instrument=args.air_instrument,
-        christmas=args.christmas,
+        air_settings=settings,
+        song_pack=song_pack,
     )
-    extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir)
+    try:
+        ensemble = Ensemble(composer.band.profile, composer.bpm, args.ensemble_players,
+                            assignments=assignments, settings=settings) if multiplayer else None
+    except ValueError as exc:
+        parser.error(str(exc))
+    extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir) if not ensemble else None
     flash_state = {'move': ('', 0.0)}
     report: dict = {}
 
@@ -213,12 +388,33 @@ def main():
         if args.mode != 'mock':
             import cv2
 
-            detector = create_pose_backend(
-                args.pose_backend,
-                pose_model=args.pose_model,
-                inference_width=args.inference_width,
-                npu_model=args.npu_model,
-            )
+            if ensemble:
+                if args.pose_backend in ('stai-npu', 'movenet-tflite') or args.npu_model:
+                    detector = create_pose_backend(
+                        args.pose_backend,
+                        pose_model=args.pose_model,
+                        inference_width=args.inference_width,
+                        npu_model=args.npu_model,
+                    )
+                else:
+                    try:
+                        detector = PoseTracker(
+                            args.pose_model, inference_width=args.inference_width, num_poses=args.ensemble_players
+                        )
+                    except ImportError:
+                        detector = create_pose_backend(
+                            'auto',
+                            pose_model=args.pose_model,
+                            inference_width=args.inference_width,
+                            npu_model=args.npu_model,
+                        )
+            else:
+                detector = create_pose_backend(
+                    args.pose_backend,
+                    pose_model=args.pose_model,
+                    inference_width=args.inference_width,
+                    npu_model=args.npu_model,
+                )
             if args.mode == 'camera':
                 if args.gstreamer:
                     print(f'Cámara GStreamer: {args.gstreamer}', flush=True)
@@ -227,7 +423,7 @@ def main():
                     camera_index, camera_name = resolve_camera(args.camera)
                     print(f'Cámara: {camera_name} — índice OpenCV {camera_index}', flush=True)
                     capture = LatestCamera(cv2, camera_index)
-                pose_worker = AsyncPoseWorker(capture, detector)
+                pose_worker = AsyncPoseWorker(capture, detector, multiple=multiplayer)
             else:
                 capture = cv2.VideoCapture(str(args.video))
                 if not capture.isOpened():
@@ -244,10 +440,12 @@ def main():
                 device_name=args.wearable_name,
                 address=args.wearable_addr,
                 serial_port=args.wearable_port,
+                protocol=args.wearable_protocol,
+                light_mode=args.wearable_mode,
             )
             print(
-                f'Playera LED activa ({args.wearable.upper()} -> {args.wearable_name}, '
-                f'LEDs={args.wearable_leds})',
+                f'Playera LED activa ({args.wearable.upper()} -> {args.wearable_name} [{args.wearable_addr}], '
+                f'protocol={args.wearable_protocol}, mode={args.wearable_mode}, LEDs={args.wearable_leds})',
                 flush=True,
             )
 
@@ -261,15 +459,21 @@ def main():
         if cv2 and not args.no_window:
             cv2.namedWindow('CV-DAW Studio', cv2.WINDOW_NORMAL)
             cv2.resizeWindow('CV-DAW Studio', 960, 720)
-        print(
-            f'[{composer.mode_badge}] {composer.preset} ({composer.bpm:.0f} BPM) — '
-            f'[1-8] estilo, [M] modo (Band/Limbs/Air), [I] instrumento/rig, [Z/X/C/V] extremidad, [J] Xmas, [q] salir.',
-            flush=True,
-        )
+        if ensemble:
+            print(f'[ENSEMBLE] Hasta {len(ensemble.players)} personas. [1-4] puesto, [I] instrumento, [Q] salir.', flush=True)
+        else:
+            extra_song = '  [7/8/9/0] Stems  [R] Restart  [U] Tape-Stop' if composer.song_loaded else ''
+            print(
+                f'[{composer.mode_badge}] {composer.preset} ({composer.bpm:.0f} BPM) — '
+                f'[1-{len(EXTENDED_STYLE_ORDER)}] estilo, [M] modo, [I] inst/rig, [Z/X/C/V] extremidad{extra_song}, [q] salir.',
+                flush=True,
+            )
 
         last_pose_seq = 0
-        last_features = extractor.missing()
+        last_features = Features(tracked=False) if ensemble else extractor.missing()
         last_points = None
+        air_pose = None
+        mirror = args.mode == 'camera' and not args.no_mirror
 
         while not args.seconds or time.monotonic() - started < args.seconds:
             begin = time.monotonic()
@@ -280,75 +484,75 @@ def main():
             is_new_pose = False
 
             if args.mode == 'mock':
-                features = mock_features(elapsed)
+                features = ensemble.demo(elapsed) if ensemble else mock_features(elapsed)
                 is_new_pose = True
-            elif args.mode == 'camera':
-                polled = pose_worker.poll(last_pose_seq)
-                if polled is not None:
-                    last_pose_seq, timestamp, image, points = polled
-                    last_points = points
+                if composer.play_mode == 'air':
+                    air_pose = AirPose.from_landmarks(demo_landmarks(elapsed), elapsed, 1.0, mirror=True)
+            else:
+                if args.mode == 'camera':
+                    packet = pose_worker.poll(last_pose_seq)
+                    if packet is not None:
+                        last_pose_seq, timestamp, image, points = packet
+                        is_new_pose = True
+                else:
+                    ok, image = capture.read()
+                    if not ok:
+                        break
+                    timestamp = time.monotonic()
+                    points = detector.process_all(image, timestamp) if ensemble else detector.process(image, timestamp)
                     is_new_pose = True
-                    needed = (11, 12, 23, 24)
-                    if points and all(points[i][3] > 0.5 for i in needed) and any(points[i][3] > 0.5 for i in (15, 16)):
-                        features = extractor.update(
-                            points, timestamp, image.shape[0] / image.shape[1],
-                            bpm_range=composer.bpm_sync_range(),
-                        )
-                        features = composer.calibrate_features(features, points, timestamp)
+
+                if is_new_pose:
+                    aspect = image.shape[0] / image.shape[1]
+                    if ensemble:
+                        features = ensemble.observe(points, timestamp, aspect, mirror=mirror)
+                        last_points = points[0] if points else None
                     else:
-                        features = extractor.missing(timestamp)
-                        composer.calibrate_features(features, None, timestamp)
+                        last_points = points
+                        air_pose = AirPose.from_landmarks(points, timestamp, aspect, mirror=mirror)
+                        torso_visible = points and all(points[i][3] > 0.5 for i in (11, 12, 23, 24))
+                        if torso_visible and (composer.play_mode == 'air' or any(points[i][3] > 0.5 for i in (15, 16))):
+                            features = extractor.update(
+                                points, timestamp, aspect, bpm_range=composer.bpm_sync_range(),
+                            )
+                            features = composer.calibrate_features(features, points, timestamp)
+                        else:
+                            features = extractor.missing(timestamp)
+                            composer.calibrate_features(features, None, timestamp)
+                        if features.moves and features.active_move_label:
+                            flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
                     last_features = features
-                    if features.moves and features.active_move_label:
-                        flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
-                    if not args.no_window:
-                        name_to_idx = {name: idx for idx, name in CANONICAL_JOINTS}
-                        glitch_idxs = {name_to_idx[g] for g in features.glitch_joints if g in name_to_idx}
-                        detector.draw(image, points, glitch_indices=glitch_idxs)
-                        display = cv2.flip(image, 1) if not args.no_mirror else image
-                        draw_hud(cv2, display, features, composer, flash_state, rec_label)
-                        cv2.imshow('CV-DAW Studio', display)
                 else:
                     features = _clear_one_shots(last_features)
                 if not args.no_window:
-                    if handle_window_key(cv2.waitKey(1) & 0xFF, composer):
-                        break
-            else:
-                ok, image = capture.read()
-                if not ok:
-                    break
-                timestamp = time.monotonic()
-                points = detector.process(image, timestamp)
-                last_points = points
-                is_new_pose = True
-                needed = (11, 12, 23, 24)
-                if points and all(points[i][3] > 0.5 for i in needed) and any(points[i][3] > 0.5 for i in (15, 16)):
-                    features = extractor.update(
-                        points, timestamp, image.shape[0] / image.shape[1],
-                        bpm_range=composer.bpm_sync_range(),
-                    )
-                    features = composer.calibrate_features(features, points, timestamp)
-                else:
-                    features = extractor.missing(timestamp)
-                    composer.calibrate_features(features, None, timestamp)
-                if features.moves and features.active_move_label:
-                    flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
-                if not args.no_window:
-                    detector.draw(image, points)
-                    draw_hud(cv2, image, features, composer, flash_state, rec_label)
-                    cv2.imshow('CV-DAW Studio', image)
-                    if handle_window_key(cv2.waitKey(1) & 0xFF, composer):
+                    key = cv2.waitKey(1) & 0xFF
+                    quit_requested = ensemble.handle_key(key) if ensemble else handle_window_key(key, composer)
+                    if quit_requested:
                         break
 
             frame = bridge.metric(0)
-            events = composer.update(features, frame, elapsed)
-            if shirt is not None:
-                shirt.update(features, composer)
-            ctrl = composer.controls(features)
-            bridge.controls(ctrl)
+            events = ensemble.events(frame) if ensemble else composer.update(features, frame, elapsed, pose=air_pose)
             for event in events:
                 bridge.send(event)
                 notes += event.kind == 0
+            ctrl = ensemble.controls() if ensemble else composer.controls(features)
+            bridge.controls(ctrl)
+            if shirt is not None:
+                shirt.update(
+                    features,
+                    ensemble if ensemble else composer,
+                    events=events,
+                    controls=ctrl,
+                )
+            if cv2 is not None and not args.no_window and is_new_pose:
+                if ensemble:
+                    display = ensemble.draw(cv2, detector, image, mirror)
+                else:
+                    glitch_idxs = {idx for idx, name in CANONICAL_JOINTS if name in features.glitch_joints}
+                    detector.draw(image, points, glitch_indices=glitch_idxs)
+                    display = cv2.flip(image, 1) if mirror else image
+                    draw_hud(cv2, display, features, composer, flash_state, rec_label)
+                cv2.imshow('CV-DAW Studio', display)
             if recorder is not None:
                 recorder.record_frame(
                     elapsed_s=elapsed, audio_frame=frame, is_new_pose=is_new_pose,

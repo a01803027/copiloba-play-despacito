@@ -12,6 +12,8 @@ struct StemBus {
     SpscQueue<StemFrame, 8192> frames;
     std::atomic<float> requested_bpm{120.f};
     std::atomic<uint32_t> enabled{0};
+    std::atomic<int64_t> seek_delta_frames{0};
+    std::atomic<uint32_t> restart_count{0};
 };
 
 struct RecordedHit {
@@ -90,10 +92,23 @@ class AudioEngine {
 
     std::array<VoicePool, 4> voices_{};
     std::array<std::array<CytomicSvf, 2>, 4> filters_{};
+    std::array<std::array<CytomicSvf, 2>, 4> stem_filters_{};
     std::array<std::array<OnePoleHpf, 2>, 2> hpf_{{
         {OnePoleHpf(210.f), OnePoleHpf(210.f)},
         {OnePoleHpf(240.f), OnePoleHpf(240.f)},
     }};
+
+    static constexpr uint32_t stutter_buf_size = 32768;  // 256 KB stack-safe (~0.68 s @ 48 kHz)
+    std::array<Stereo, stutter_buf_size> stutter_buf_{};
+    uint32_t stutter_write_ = 0;
+    uint32_t stutter_pos_ = 0;
+    uint32_t stutter_len_ = 6000;
+    uint32_t stutter_anchor_ = 0;
+    bool stutter_active_ = false;
+    float tape_stop_target_ = 0.f;
+    float tape_rate_ = 1.f;
+    float tape_read_pos_ = 0.f;
+    float stem_drum_env_ = 0.f;
 
     StereoChorus pad_chorus_{};
     PresenceEq pad_eq_{1250.f, 0.85f, 0.34f};
@@ -194,8 +209,44 @@ class AudioEngine {
     void execute(const AudioCommand& c) noexcept {
         unsigned l = unsigned(c.limb_id);
         if (c.event_type == EventType::STEM_MUTE) {
-            if (l == 4 && c.note_or_param < 4) {
+            if (l != 4) {
+                ++invalid_;
+                return;
+            }
+            if (c.note_or_param < 4) {
                 stem_muted_[c.note_or_param] = !stem_muted_[c.note_or_param];
+            } else if (c.note_or_param >= 20 && c.note_or_param < 24) {
+                stem_muted_[c.note_or_param - 20] = (c.value >= 0.5f);
+            } else if (c.note_or_param == 16) {
+                // DJ Beat-Repeat / Stutter Roll: value = loop length in beats (0 releases roll).
+                if (c.value <= 0.001f) {
+                    stutter_active_ = false;
+                } else {
+                    float cur_bpm = std::max(60.f, bpm_.value());
+                    uint32_t len = std::clamp(
+                        uint32_t((60.f / cur_bpm) * c.value * float(sample_rate)),
+                        256u,
+                        stutter_buf_size - 64u
+                    );
+                    if (!stutter_active_) {
+                        stutter_active_ = true;
+                        stutter_pos_ = 0;
+                        stutter_anchor_ = (stutter_write_ + stutter_buf_size - len) & (stutter_buf_size - 1u);
+                    }
+                    stutter_len_ = len;
+                }
+            } else if (c.note_or_param == 17) {
+                // Vinyl Tape-Stop brake (1.0 brakes smoothly to halt, 0.0 spins back to live playback).
+                tape_stop_target_ = std::clamp(c.value, 0.f, 1.f);
+            } else if (c.note_or_param == 18) {
+                // Song Restart (value == 0) or Relative Beat Jump (value in beats).
+                if (std::abs(c.value) < 1e-4f) {
+                    stems_.restart_count.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    float cur_bpm = std::max(60.f, bpm_.value());
+                    int64_t delta = int64_t(double(c.value) * (60.0 / double(cur_bpm)) * double(sample_rate));
+                    stems_.seek_delta_frames.fetch_add(delta, std::memory_order_relaxed);
+                }
             } else {
                 ++invalid_;
             }
@@ -282,6 +333,10 @@ public:
 
     uint64_t total_samples_rendered() const noexcept {
         return total_samples_rendered_;
+    }
+
+    uint32_t active_voices(unsigned limb) const noexcept {
+        return limb < 4 ? voices_[limb].active_count() : 0u;
     }
 
     double samples_per_sixteenth() const noexcept {
@@ -403,9 +458,9 @@ public:
                     bus.r = filters_[l][1].next(bus.r).low;
                 }
                 if (is_drum_bus) {
-                    // Studio Drum Bus Analog Punch: preserves crisp 3-15 kHz snap + chest-thumping transient weight!
-                    bus.l = soft_clip(bus.l * 1.48f) * 1.12f;
-                    bus.r = soft_clip(bus.r * 1.48f) * 1.12f;
+                    // Bound stacked hits while leaving headroom for the other three buses.
+                    bus.l = soft_clip(bus.l * 1.58f) * 1.04f;
+                    bus.r = soft_clip(bus.r * 1.58f) * 1.04f;
                 }
 
                 // Carve sub-bass mud + add studio presence EQ & chorus on melodic/harmonic presets
@@ -425,6 +480,8 @@ public:
                 float limb_gain = gain_[l].next(lg[l]);
                 if (l == 0 && cur_sc > 1e-4f) {
                     limb_gain *= (1.f - cur_sc * sidechain_env_);
+                } else if (l == 2 && cur_sc > 1e-4f) {
+                    limb_gain *= (1.f - 0.55f * cur_sc * sidechain_env_);
                 }
                 bus = apply_pan({bus.l * limb_gain, bus.r * limb_gain}, pan_[l].next(pn[l]));
 
@@ -438,6 +495,103 @@ public:
                 }
             }
 
+            // Route 4-stem song deck (0=Drums->bus3, 1=Bass->bus2, 2=Vocals->bus1, 3=Other->bus0)
+            // through per-stem low-pass SVFs, sidechain, reverb/delay sends, and DJ stutter/tape deck.
+            StemFrame stems{};
+            if (stems_enabled && !stems_.frames.try_pop(stems)) {
+                ++starved_;
+            }
+            Stereo stem_mix{};
+            for (unsigned s = 0; s < 4; ++s) {
+                float vol = volume_[s].next(stem_muted_[s] ? 0.f : sv[s]);
+                Stereo st{stems.stem[s].l * vol, stems.stem[s].r * vol};
+                unsigned b = 3u - s;
+                if (stems_enabled) {
+                    float s_cut = cutoff_[b].value();
+                    if (s_cut < 11500.f) {
+                        float s_res = (s >= 2) ? cur_res : 0.70710678f;
+                        stem_filters_[s][0].coefficients(s_cut, s_res);
+                        stem_filters_[s][1].coefficients(s_cut, s_res);
+                        st.l = stem_filters_[s][0].next(st.l).low;
+                        st.r = stem_filters_[s][1].next(st.r).low;
+                    }
+                    if (s == 0) {
+                        float d_abs = 0.5f * (std::abs(st.l) + std::abs(st.r));
+                        if (d_abs > stem_drum_env_ + 0.18f && d_abs > 0.28f) {
+                            sidechain_peak_ = std::max(sidechain_peak_, std::min(1.f, d_abs * 1.3f));
+                        }
+                        stem_drum_env_ += (d_abs > stem_drum_env_ ? 0.05f : 0.0015f) * (d_abs - stem_drum_env_);
+                    } else if (s == 1 && cur_sc > 1e-4f) {
+                        float duck = 1.f - 0.45f * cur_sc * sidechain_env_;
+                        st.l *= duck;
+                        st.r *= duck;
+                    } else if (s == 3 && cur_sc > 1e-4f) {
+                        float duck = 1.f - 0.72f * cur_sc * sidechain_env_;
+                        st.l *= duck;
+                        st.r *= duck;
+                    }
+                    if (s >= 2) {
+                        float s_rev = send_[b].value() * 0.45f;
+                        reverb_in.l += st.l * s_rev;
+                        reverb_in.r += st.r * s_rev;
+                        if (cur_delay > 1e-4f) {
+                            float d_scale = (s == 2) ? 0.65f : 0.40f;
+                            delay_in.l += st.l * cur_delay * d_scale;
+                            delay_in.r += st.r * cur_delay * d_scale;
+                        }
+                    }
+                }
+                stem_mix.l += st.l;
+                stem_mix.r += st.r;
+            }
+
+            stutter_buf_[stutter_write_] = stem_mix;
+            Stereo stem_out = stem_mix;
+            if (stems_enabled && stutter_active_) {
+                uint32_t len = std::max(256u, stutter_len_);
+                uint32_t pos = stutter_pos_ % len;
+                uint32_t r_idx = (stutter_anchor_ + pos) & (stutter_buf_size - 1u);
+                stem_out = stutter_buf_[r_idx];
+                // 64-sample click-free loop wrap crossfade.
+                if (pos + 64u >= len) {
+                    float alpha = float(len - pos) / 64.f;
+                    uint32_t head_idx = (stutter_anchor_ + (64u - (len - pos))) & (stutter_buf_size - 1u);
+                    Stereo head = stutter_buf_[head_idx];
+                    stem_out.l = stem_out.l * alpha + head.l * (1.f - alpha);
+                    stem_out.r = stem_out.r * alpha + head.r * (1.f - alpha);
+                }
+                stutter_pos_ = (pos + 1u) % len;
+            } else if (stems_enabled && (tape_stop_target_ > 0.01f || tape_rate_ < 0.998f)) {
+                float target_rate = 1.f - tape_stop_target_;
+                float slew = (target_rate < tape_rate_) ? 0.00018f : 0.0012f;
+                tape_rate_ += slew * (target_rate - tape_rate_);
+                if (tape_stop_target_ <= 0.01f && tape_rate_ >= 0.996f) {
+                    tape_rate_ = 1.f;
+                    tape_read_pos_ = float(stutter_write_);
+                } else {
+                    if (tape_read_pos_ == 0.f && tape_rate_ > 0.95f) {
+                        tape_read_pos_ = float(stutter_write_);
+                    }
+                    uint32_t i0 = uint32_t(tape_read_pos_) & (stutter_buf_size - 1u);
+                    uint32_t i1 = (i0 + 1u) & (stutter_buf_size - 1u);
+                    float frac = tape_read_pos_ - std::floor(tape_read_pos_);
+                    Stereo a = stutter_buf_[i0];
+                    Stereo b = stutter_buf_[i1];
+                    float mute_fade = std::clamp(tape_rate_ * 6.f, 0.f, 1.f);
+                    stem_out.l = (a.l + (b.l - a.l) * frac) * mute_fade;
+                    stem_out.r = (a.r + (b.r - a.r) * frac) * mute_fade;
+                    tape_read_pos_ += tape_rate_;
+                    if (tape_read_pos_ >= float(stutter_buf_size)) {
+                        tape_read_pos_ -= float(stutter_buf_size);
+                    }
+                }
+            } else {
+                tape_read_pos_ = float(stutter_write_);
+            }
+            stutter_write_ = (stutter_write_ + 1u) & (stutter_buf_size - 1u);
+            master.l += stem_out.l;
+            master.r += stem_out.r;
+
             auto del = delay_.next(delay_in, current_bpm);
             master.l += del.l * 0.36f;
             master.r += del.r * 0.36f;
@@ -448,18 +602,8 @@ public:
             master.l += wet.l * 0.38f;
             master.r += wet.r * 0.38f;
 
-            StemFrame stems{};
-            if (stems_enabled && !stems_.frames.try_pop(stems)) {
-                ++starved_;
-            }
-            for (unsigned l = 0; l < 4; ++l) {
-                float vol = volume_[l].next(stem_muted_[l] ? 0.f : sv[l]);
-                master.l += stems.stem[l].l * vol;
-                master.r += stems.stem[l].r * vol;
-            }
-
             // Studio master bus chain: tight mono-sub (<120 Hz) + gentle SSL glue compression.
-            if (preset_[0] >= 8 || preset_[1] >= 8 || preset_[2] >= 8 || preset_[3] >= 12) {
+            if (stems_enabled || preset_[0] >= 8 || preset_[1] >= 8 || preset_[2] >= 8 || preset_[3] >= 12) {
                 master = glue_.next(mono_sub_.next(master, 1.14f));
             }
 

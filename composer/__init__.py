@@ -1,1 +1,1 @@
-"""Contemporary Ambient: deterministic dance composition and native IPC."""
+"""CV-DAW: deterministic dance composition and native IPC."""

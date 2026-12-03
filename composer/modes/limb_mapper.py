@@ -33,6 +33,8 @@ class LimbMapperMode:
         self.presets_dirty = True
 
         self._prev_zone: list[int] = [-1, -1]
+        self._zone_anchor: list[float | None] = [None, None]
+        self._active_arm_note: list[int] = [-1, -1]
         self._arm_rearmed = [True, True]
         self._last_arm_hit = [-1e9, -1e9]
         self._leg_armed = [True, True]
@@ -75,11 +77,11 @@ class LimbMapperMode:
         limb_names = ('Brazo Izq', 'Brazo Der', 'Pierna Izq', 'Pierna Der')
         return f'{limb_names[limb_idx]} -> {INSTRUMENTS[nxt].label}'
 
-    def preset_events(self, frame: int = 0, christmas_override: bool = False) -> list[Event]:
+    def preset_events(self, frame: int = 0) -> list[Event]:
         evs: list[Event] = []
         for limb_idx, key in enumerate(self.limb_keys):
             spec = INSTRUMENTS[key]
-            pid = 24 if (christmas_override and limb_idx == 1 and spec.role not in ('drums', 'perc', 'bass')) else spec.preset_id
+            pid = spec.preset_id
             evs.append(Event(limb_idx, 4, pid, 0.0, frame))
         self.presets_dirty = False
         return evs
@@ -135,27 +137,7 @@ class LimbMapperMode:
                 events.append(Event(limb_idx, 0, note, vel, hit_frame))
             return
 
-        if spec.role == 'perc':
-            if limb_idx >= 2:
-                note = 62 if limb_idx == 3 else (39 if vel >= 0.70 else 61)
-            else:
-                note = 56 if height_0_1 >= 0.70 else (60 if height_0_1 >= 0.42 else 61)
-            events.append(Event(limb_idx, 0, note, max(0.68, vel), hit_frame))
-            return
-
-        if spec.role == 'bass':
-            # Deep, warm sustained Bass Root + 5th locked right under the active chord!
-            deg_off = 4 if (0.42 <= height_0_1 < 0.72) else (7 if height_0_1 >= 0.72 else 0)
-            bass_base = max(28, min(40, p.base_midi - 12))
-            midi = max(28, min(50, degree_to_midi(self.chord_degree + deg_off, bass_base, p.scale)))
-            dur = int(RATE * 0.85)
-            events.extend((
-                Event(limb_idx, 0, midi, max(0.68, vel), hit_frame),
-                Event(limb_limb := limb_idx, 1, midi, 0.0, hit_frame + dur),
-            ))
-            return
-
-        # Harmonic / Melodic Instruments (Grand Piano, Guitars, Rhodes, Synth, Christmas Bells):
+        # Harmonic / Melodic Instruments (Grand Piano, Guitars, Rhodes, Synth):
         if limb_idx == 0 and spec.chordal_on_left:
             chosen = self._select_shared_chord(height_0_1, features.torso_lean)
             chord_notes = voice_lead(
@@ -173,6 +155,8 @@ class LimbMapperMode:
             deg_off = _CONSONANT_MELODY_DEGREES[z_idx]
             midi = max(52, min(89, degree_to_midi(self.chord_degree + deg_off, spec.base_octave_midi, p.scale)))
             dur = int(RATE * (0.72 if features.squat_depth < 0.25 else 1.60))
+            if limb_idx < 2:
+                self._active_arm_note[limb_idx] = midi
             events.extend((
                 Event(limb_idx, 0, midi, vel, hit_frame),
                 Event(limb_idx, 1, midi, 0.0, hit_frame + dur),
@@ -194,12 +178,11 @@ class LimbMapperMode:
         seconds: float,
         bpm: float,
         beat_active: bool,
-        christmas_active: bool = False,
         lookahead: int = 2400,
     ) -> list[Event]:
         events: list[Event] = []
         if self.presets_dirty:
-            events.extend(self.preset_events(0, christmas_override=christmas_active))
+            events.extend(self.preset_events())
 
         if self.next_frame is None:
             self.next_frame = frame + 512
@@ -229,9 +212,25 @@ class LimbMapperMode:
             (1, 'right', features.right_height, features.right_speed, features.right_vy),
         )
         for limb_idx, side_name, h_val, spd, vy in arm_inputs:
-            zone = min(7, int(clamp(h_val) * 8))
+            raw_zone = min(7, int(clamp(h_val) * 8))
+            # Schmitt-trigger hysteresis prevents double-chatter when hovering near a zone border.
+            if self._prev_zone[limb_idx] != -1 and raw_zone != self._prev_zone[limb_idx]:
+                anchor = self._zone_anchor[limb_idx]
+                if anchor is not None and abs(h_val - anchor) < 0.022:
+                    zone = self._prev_zone[limb_idx]
+                else:
+                    zone = raw_zone
+            else:
+                zone = raw_zone
             zone_changed = (self._prev_zone[limb_idx] != -1 and zone != self._prev_zone[limb_idx])
+            if zone != self._prev_zone[limb_idx] or self._zone_anchor[limb_idx] is None:
+                self._zone_anchor[limb_idx] = h_val
             self._prev_zone[limb_idx] = zone
+
+            # Sharp upward pullback physically damps/articulates the active sustained arm note early.
+            if vy >= 2.4 and self._active_arm_note[limb_idx] >= 0 and (seconds - self._last_arm_hit[limb_idx]) >= 0.08:
+                events.append(Event(limb_idx, 1, self._active_arm_note[limb_idx], 0.0, hit_frame))
+                self._active_arm_note[limb_idx] = -1
 
             if not self._arm_rearmed[limb_idx] and (spd < 0.75 or vy > 0.15 or (seconds - self._last_arm_hit[limb_idx]) >= 0.22):
                 self._arm_rearmed[limb_idx] = True
@@ -246,8 +245,6 @@ class LimbMapperMode:
                 self._last_arm_hit[limb_idx] = seconds
                 vel = explicit_mv.intensity if explicit_mv is not None else clamp(0.42 + spd / 4.5, 0.42, 0.96)
                 spec = INSTRUMENTS[self.limb_keys[limb_idx]]
-                if christmas_active and limb_idx == 1 and spec.role not in ('drums', 'perc', 'bass'):
-                    spec = INSTRUMENTS['christmas_bells']
                 self._emit_limb_hit(
                     events, limb_idx=limb_idx, spec=spec, height_0_1=h_val,
                     velocity=vel, hit_frame=hit_frame, features=features,
@@ -309,20 +306,29 @@ class LimbMapperMode:
             }
         choke = features.arms_crossed or features.body_frozen
         g_mult = 0.06 if choke else 1.0
-        vib_l = 0.32 * math.sin(self.tick * 1.4) if features.left_speed >= 2.0 else 0.0
-        vib_r = (0.38 * math.sin(self.tick * 1.6) if features.right_speed >= 2.0 else 0.0) + 0.45 * features.torso_lean
+        # Real physical wrist velocity vibrato (fallback shimmer if synthetic test sets speed without vy).
+        vib_l = clamp(features.left_vy * 0.22, -1.0, 1.0) if abs(features.left_vy) > 0.05 else (
+            0.32 * math.sin(self.tick * 1.4) if features.left_speed >= 2.0 else 0.0
+        )
+        vib_r_phys = clamp(features.right_vy * 0.24, -1.2, 1.2) if abs(features.right_vy) > 0.05 else (
+            0.38 * math.sin(self.tick * 1.6) if features.right_speed >= 2.0 else 0.0
+        )
+        vib_r = vib_r_phys + 0.45 * features.torso_lean
         bends = [
             vib_l if INSTRUMENTS[self.limb_keys[0]].role in ('guitar', 'synth') else 0.0,
             clamp(vib_r, -1.5, 1.5) if INSTRUMENTS[self.limb_keys[1]].role in ('guitar', 'synth') else 0.0,
             0.0,
             0.0,
         ]
+        # Arm extension (1 - elbow_bend) sweeps per-limb filter warmth like physical bow pressure!
+        ext_l = 1.0 - clamp(features.left_bend)
+        ext_r = 1.0 - clamp(features.right_bend)
         return {
             'bpm': bpm,
             'energy': max(0.50, features.energy),
             'cutoff': [
-                clamp(4200.0 + 6800.0 * features.left_height + 1600.0 * features.torso_twist, 1800.0, 12500.0),
-                clamp(4800.0 + 7600.0 * features.right_height + 1800.0 * features.head_pitch, 2200.0, 14000.0),
+                clamp(3800.0 + 6400.0 * features.left_height + 1600.0 * ext_l + 1400.0 * features.torso_twist, 1800.0, 13000.0),
+                clamp(4400.0 + 7200.0 * features.right_height + 1800.0 * ext_r + 1600.0 * features.head_pitch, 2200.0, 14500.0),
                 clamp(2200.0 + 2400.0 * features.stance_width, 900.0, 5200.0),
                 13500.0,
             ],
@@ -331,6 +337,6 @@ class LimbMapperMode:
             'bend': bends,
             'pan': [-0.24, clamp(0.24 + 0.45 * features.head_tilt, -0.75, 0.75), 0.0, 0.0],
             'delay_send': clamp(0.18 + 0.28 * abs(features.head_tilt) + 0.14 * features.torso_twist, 0.0, 0.68),
-            'resonance': clamp(0.82 + 0.45 * features.shoulder_lift, 0.70, 1.85),
+            'resonance': clamp(0.82 + 0.45 * features.shoulder_lift + 0.22 * max(ext_l, ext_r), 0.70, 2.05),
             'sidechain': 0.18,
         }

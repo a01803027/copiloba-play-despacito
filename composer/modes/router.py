@@ -1,41 +1,36 @@
-"""Top-level Multi-Mode Performance Router (`band`, `limbs`, `air` + Christmas Bell Easter Egg).
-
-Wraps `Composer` (Mode D — Full-Body Band) without modifying `composer/brain.py` so Agent 1 and
-Agent 2 merge cleanly, while adding:
-  - Mode D (`band`):  Full-Body Band Conductor across 8 styles (6 core + `unplugged` & `funk_band`)
-  - Mode A (`limbs`): 4-Limb Instrument Mapper (`L_ARM, R_ARM, L_LEG, R_LEG`)
-  - Mode B (`air`):   Physical Air Guitar (6-string strummer), Air Grand Piano, & Spatial Air Drums
-  - Optional `--christmas` / `[J]` Christmas Sleigh Bells & Celesta Easter Egg!
-"""
+"""Route the band, limb mapper and Air instruments to the common audio engine."""
 from __future__ import annotations
 
 from pathlib import Path
 from ..brain import Composer, Event
 from ..features import Features
+from ..remix import SongPack, SongRemixerMode
 from ..styles import REGISTRY, StyleBlueprint, load_style_json
 from .air_instruments import AIR_INSTRUMENTS, AirInstrumentMode
 from .calibrator import BodyExpressionCalibrator
-from .christmas import ChristmasBellOverlay, PRESET_CHRISTMAS_BELLS
 from .core_conductor import CoreBodyConductor
 from .limb_mapper import LimbMapperMode
 
 PLAY_MODES: tuple[str, ...] = ('band', 'limbs', 'air')
+ALL_PLAY_MODES: tuple[str, ...] = ('band', 'limbs', 'air', 'remix')
 PLAY_MODE_LABELS: dict[str, str] = {
     'band': 'FULL-BODY BAND',
     'limbs': '4-LIMB MAPPER',
     'air': 'AIR INSTRUMENT',
+    'remix': 'SONG REMIX DJ',
 }
 
 BAND_PRESETS_DIR = Path(__file__).resolve().parent / 'band_presets'
 
 
 def load_extended_styles() -> dict[str, StyleBlueprint]:
-    """Return the 6 core styles + new Acoustic Unplugged & Live Funk/Rock Band blueprints."""
+    """Discover core styles and additional band blueprints."""
     merged = dict(REGISTRY.styles)
     if BAND_PRESETS_DIR.is_dir():
         for p in sorted(BAND_PRESETS_DIR.glob('*.json')):
-            bp = load_style_json(p)
-            merged[bp.key] = bp
+            if not p.name.startswith('.'):
+                bp = load_style_json(p)
+                merged[bp.key] = bp
     return dict(sorted(merged.items(), key=lambda kv: (kv[1].order, kv[0])))
 
 
@@ -50,35 +45,78 @@ class PerformanceController:
         self,
         seed: int = 7,
         *,
-        genre: str = 'house',
+        genre: str | None = None,
         tempo_lock: bool = False,
         play_mode: str = 'band',
         limb_presets: str | None = None,
         air_instrument: str = 'guitar',
-        christmas: bool = False,
+        air_settings=None,
+        song_pack: SongPack | None = None,
     ):
-        key = (genre or 'house').strip().lower()
+        key = (genre or EXTENDED_STYLE_ORDER[0]).strip().lower()
         if key not in EXTENDED_STYLES:
             raise ValueError(f'Unknown style {genre!r}; choose from {EXTENDED_STYLE_ORDER}')
 
-        init_core_key = key if key in REGISTRY.styles else 'house'
+        init_core_key = key if key in REGISTRY.styles else REGISTRY.get(None).key
         self.band = Composer(seed=seed, genre=init_core_key, tempo_lock=tempo_lock)
         if key not in REGISTRY.styles:
             self._apply_blueprint_to_band(EXTENDED_STYLES[key])
 
+        self.song_pack: SongPack | None = song_pack
+        self.remix_mode: SongRemixerMode | None = SongRemixerMode(song_pack) if song_pack is not None else None
+        if self.remix_mode is not None:
+            self._apply_blueprint_to_band(self.remix_mode.style)
+
         self.limbs_mode = LimbMapperMode(self.band.profile, limb_spec=limb_presets)
-        self.air_mode = AirInstrumentMode(self.band.profile, instrument=air_instrument)
-        self.christmas = ChristmasBellOverlay(enabled=christmas)
+        self.air_mode = AirInstrumentMode(self.band.profile, instrument=air_instrument, settings=air_settings)
         self.calibrator = BodyExpressionCalibrator()
         self.core_conductor = CoreBodyConductor()
 
-        mode_clean = (play_mode or 'band').strip().lower()
-        if mode_clean not in PLAY_MODES:
-            raise ValueError(f'Unknown play mode {play_mode!r}; choose from {PLAY_MODES}')
+        self.active_modes: tuple[str, ...] = ('remix', 'air', 'limbs', 'band') if self.remix_mode is not None else PLAY_MODES
+        mode_clean = (play_mode or ('remix' if self.remix_mode is not None else 'band')).strip().lower()
+        if mode_clean not in self.active_modes:
+            raise ValueError(f'Unknown play mode {play_mode!r}; choose from {self.active_modes}')
         self.play_mode = mode_clean
         self._pending_mode_events: list[Event] = []
-        if self.christmas.enabled and self.play_mode == 'band':
-            self._queue_christmas_band_preset()
+        self._last_call_frame_forwarded = -1
+        if self.remix_mode is not None:
+            self._sync_song_stem_mutes()
+
+    def _sync_song_stem_mutes(self) -> None:
+        """Apply 'Join the Band' stem replacement when switching modes or instruments with a song loaded."""
+        if self.remix_mode is None:
+            return
+        self._pending_mode_events.extend(self.remix_mode.release_fx_events())
+        if self.play_mode == 'air':
+            if self.air_mode.instrument == 'drums':
+                muted = (True, False, False, False)   # Mute song drums -> you play Air Drums!
+            else:
+                muted = (False, False, False, True)   # Mute song guitar/chords -> you play Air Guitar/Piano!
+        elif self.play_mode == 'limbs':
+            has_drums = 'drums' in self.limbs_mode.limb_keys
+            muted = (has_drums, False, False, True)
+        else:
+            muted = (False, False, False, False)
+        self._pending_mode_events.extend(self.remix_mode.apply_stem_mutes(muted))
+
+    @property
+    def song_loaded(self) -> bool:
+        return self.remix_mode is not None
+
+    def toggle_stem_mute(self, stem_idx: int) -> str:
+        if self.remix_mode is None:
+            return 'No hay canción cargada (--song)'
+        return self.remix_mode.toggle_stem_mute(stem_idx)
+
+    def restart_song(self) -> str:
+        if self.remix_mode is None:
+            return 'No hay canción cargada (--song)'
+        return self.remix_mode.restart_song()
+
+    def toggle_tape_stop(self) -> str:
+        if self.remix_mode is None:
+            return 'No hay canción cargada (--song)'
+        return self.remix_mode.toggle_tape_stop()
 
     def _apply_blueprint_to_band(self, bp: StyleBlueprint) -> None:
         self.band.profile = bp
@@ -99,10 +137,6 @@ class PerformanceController:
             self._pending_mode_events.append(Event(limb, 2, 0, 0.0, 0))
             self._pending_mode_events.append(Event(limb, 2, 0, 0.0, 0))
 
-    def _queue_christmas_band_preset(self) -> None:
-        pid = PRESET_CHRISTMAS_BELLS if self.christmas.enabled else self.band.profile.presets[1]
-        self._pending_mode_events.append(Event(1, 4, pid, 0.0, 0))
-
     # --- Forwarded `Composer` properties for HUD, SessionRecorder, and LedShirtOrchestrator ---
     @property
     def genre_key(self) -> str:
@@ -114,6 +148,8 @@ class PerformanceController:
 
     @property
     def preset(self) -> str:
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            return f'REMIX: {self.remix_mode.label}'
         if self.play_mode == 'limbs':
             return f'LIMBS: {self.limbs_mode.summary_label}'
         if self.play_mode == 'air':
@@ -122,12 +158,7 @@ class PerformanceController:
 
     @property
     def mode_badge(self) -> str:
-        base = PLAY_MODE_LABELS[self.play_mode]
-        return f'{base} + XMAS BELLS' if self.christmas.enabled else base
-
-    @property
-    def christmas_active(self) -> bool:
-        return self.christmas.enabled
+        return PLAY_MODE_LABELS[self.play_mode]
 
     @property
     def bpm(self) -> float:
@@ -147,6 +178,8 @@ class PerformanceController:
 
     @property
     def section(self) -> str:
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            return self.remix_mode.dj_state_label
         if self.play_mode == 'air':
             return self.air_mode.instrument.upper()
         if self.play_mode == 'limbs':
@@ -155,6 +188,8 @@ class PerformanceController:
 
     @property
     def bar_in_cycle(self) -> int:
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            return self.remix_mode.bar_in_cycle
         if self.play_mode == 'limbs':
             return self.limbs_mode.bar_in_cycle
         if self.play_mode == 'air':
@@ -163,6 +198,8 @@ class PerformanceController:
 
     @property
     def current_chord_name(self) -> str:
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            return self.remix_mode.current_chord_name
         if self.play_mode == 'limbs':
             return self.limbs_mode.current_chord_name
         if self.play_mode == 'air':
@@ -187,6 +224,8 @@ class PerformanceController:
 
     @property
     def tick(self) -> int:
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            return self.remix_mode.tick
         if self.play_mode == 'limbs':
             return self.limbs_mode.tick
         if self.play_mode == 'air':
@@ -200,59 +239,59 @@ class PerformanceController:
     def bpm_sync_range(self) -> tuple[float, float]:
         return self.band.bpm_sync_range()
 
-    # --- Interactive Mode, Style, Instrument & Christmas Controls ---
+    # --- Interactive Mode, Style, Instrument Controls ---
     def set_play_mode(self, mode: str) -> str:
         m = mode.strip().lower()
-        if m not in PLAY_MODES:
+        if m not in self.active_modes:
             raise ValueError(f'Unknown mode {mode!r}')
         if m == self.play_mode:
             return self.mode_badge
         self._silence_all_notes()
         self.play_mode = m
-        self.christmas.reset_tracking()
-        if m == 'band':
+        if m == 'remix' and self.remix_mode is not None:
+            self.remix_mode.presets_dirty = True
+            self.remix_mode.next_frame = None
+        elif m == 'band':
             self.band.presets_dirty = True
             self.band.next_frame = None
-            if self.christmas.enabled:
-                self._queue_christmas_band_preset()
         elif m == 'limbs':
             self.limbs_mode.presets_dirty = True
             self.limbs_mode.next_frame = None
         else:
             self.air_mode.presets_dirty = True
             self.air_mode.next_frame = None
+            self.air_mode.reset_tracking()
+            self.air_mode.playing_notes.clear()
+        self._sync_song_stem_mutes()
         return f'{PLAY_MODE_LABELS[m]} -> {self.preset}'
 
     def cycle_play_mode(self, step: int = 1) -> str:
-        idx = PLAY_MODES.index(self.play_mode)
-        return self.set_play_mode(PLAY_MODES[(idx + step) % len(PLAY_MODES)])
+        idx = self.active_modes.index(self.play_mode)
+        return self.set_play_mode(self.active_modes[(idx + step) % len(self.active_modes)])
 
     def cycle_sub_option(self, step: int = 1) -> str:
-        """`[I]` key: cycles Limb Rig in `limbs` mode, Air Instrument in `air` mode, or Band Style in `band` mode."""
+        """`[I]` key: cycles Limb Rig in `limbs`, Air Instrument in `air`, or Band Style in `band`/`remix`."""
         if self.play_mode == 'limbs':
             self._silence_all_notes()
-            return self.limbs_mode.cycle_rig(step)
+            msg = self.limbs_mode.cycle_rig(step)
+            self._sync_song_stem_mutes()
+            return msg
         if self.play_mode == 'air':
             self._silence_all_notes()
-            return self.air_mode.cycle_instrument(step)
+            msg = self.air_mode.cycle_instrument(step)
+            self._sync_song_stem_mutes()
+            return msg
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            return self.remix_mode.restart_song()
         self.cycle_genre(step)
         return self.preset
 
     def cycle_single_limb(self, limb_idx: int, step: int = 1) -> str:
         if self.play_mode != 'limbs':
             self.set_play_mode('limbs')
-        return self.limbs_mode.cycle_single_limb(limb_idx, step)
-
-    def toggle_christmas(self) -> bool:
-        self.christmas.enabled = not self.christmas.enabled
-        self.christmas.reset_tracking()
-        if self.play_mode == 'band':
-            self._queue_christmas_band_preset()
-        elif self.play_mode == 'limbs':
-            self.limbs_mode.presets_dirty = True
-        else:
-            self.air_mode.presets_dirty = True
-        return self.christmas.enabled
+        msg = self.limbs_mode.cycle_single_limb(limb_idx, step)
+        self._sync_song_stem_mutes()
+        return msg
 
     def set_genre(self, genre_name: str) -> None:
         key = genre_name.strip().lower()
@@ -265,8 +304,6 @@ class PerformanceController:
             self._apply_blueprint_to_band(bp)
         self.limbs_mode.set_style(bp)
         self.air_mode.set_style(bp)
-        if self.christmas.enabled and self.play_mode == 'band':
-            self._queue_christmas_band_preset()
 
     def cycle_genre(self, step: int = 1) -> str:
         cur = self.band.genre_key
@@ -290,14 +327,26 @@ class PerformanceController:
         """Eliminate monocular torso-foreshortening leg illusions using screen-space floor tracking."""
         return self.calibrator.calibrate(features, points, timestamp)
 
-    def update(self, features: Features, frame: int, seconds: float, lookahead: int = 2400) -> list[Event]:
+    def update(self, features: Features, frame: int, seconds: float, lookahead: int = 2400, *, pose=None) -> list[Event]:
         events: list[Event] = []
         if self._pending_mode_events:
             events.extend(self._pending_mode_events)
             self._pending_mode_events.clear()
 
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            if features.tracked and features.body_bpm_confidence >= 0.48 and not self.band.tempo_lock:
+                self.band._peak_bpm_conf = features.body_bpm_confidence
+                self.band._peak_bpm = features.body_bpm
+                self.band._peak_bpm_source = features.body_bpm_source
+                self.band._update_bpm(features, seconds)
+            events.extend(
+                self.remix_mode.update(
+                    features, frame, seconds, self.band.bpm, self.band.beat_active, lookahead=lookahead,
+                )
+            )
+            return events
+
         if self.play_mode == 'band':
-            was_dirty = self.band.presets_dirty
             raw_band_evs = self.band.update(features, frame, seconds, lookahead=lookahead)
 
             # Gate idle automatic drum-sequencer spam ("beat, beat, beat") when standing still without groove intent!
@@ -307,15 +356,12 @@ class PerformanceController:
             if intent < 0.22 and not has_explicit_move and not cg_active and self.band.section != 'BUILDUP':
                 # Strip automatic limb-3 drum sequencer hits while keeping lush chords, melodies & bass alive!
                 raw_band_evs = [e for e in raw_band_evs if not (e.limb == 3 and e.kind == 0)]
-            elif intent < 0.40 and not has_explicit_move and not cg_active and self.band.section not in ('BUILDUP', 'DROP'):
-                # Gentle sway: strip busy closed hi-hats (42), keeping only clean pocket kicks/rims.
+            elif intent < 0.44 and not has_explicit_move and not cg_active and self.band.section not in ('BUILDUP', 'DROP'):
+                # Gentle sway: strip busy closed hi-hats (42), keeping only clean pocket kicks/rims/maracas.
                 raw_band_evs = [e for e in raw_band_evs if not (e.limb == 3 and e.kind == 0 and e.note == 42)]
 
             events.extend(raw_band_evs)
-            if was_dirty and self.christmas.enabled:
-                events.append(Event(1, 4, PRESET_CHRISTMAS_BELLS, 0.0, 0))
             chord_spec = self.core_conductor.active_chord_from_torso(self.band.profile, features, self.band.current_chord)
-            chord_deg = chord_spec.degree
             drum_limb: int | None = 3
             bass_limb: int | None = 2
             lead_limb: int | None = 1
@@ -329,82 +375,64 @@ class PerformanceController:
             events.extend(
                 self.limbs_mode.update(
                     features, frame, seconds, self.band.bpm, self.band.beat_active,
-                    christmas_active=self.christmas.enabled, lookahead=lookahead,
+                    lookahead=lookahead,
                 )
             )
             chord_spec = self.limbs_mode.current_chord
-            chord_deg = chord_spec.degree
-            drum_limb = next((i for i, k in enumerate(self.limbs_mode.limb_keys) if k in ('drums', 'latin_perc')), None)
-            bass_limb = next((i for i, k in enumerate(self.limbs_mode.limb_keys) if k in ('electric_bass', 'upright_bass')), None)
-            lead_limb = 1 if self.limbs_mode.limb_keys[1] not in ('drums', 'latin_perc', 'electric_bass', 'upright_bass') else None
-            chord_limb = 0 if self.limbs_mode.limb_keys[0] not in ('drums', 'latin_perc', 'electric_bass', 'upright_bass') else None
+            drum_limb = next((i for i, k in enumerate(self.limbs_mode.limb_keys) if k == 'drums'), None)
+            bass_limb = None
+            lead_limb = 1 if self.limbs_mode.limb_keys[1] != 'drums' else None
+            chord_limb = 0 if self.limbs_mode.limb_keys[0] != 'drums' else None
         else:
-            if features.tracked and features.body_bpm_confidence >= 0.48 and not self.band.tempo_lock:
-                self.band._peak_bpm_conf = features.body_bpm_confidence
-                self.band._peak_bpm = features.body_bpm
-                self.band._peak_bpm_source = features.body_bpm_source
-                self.band._update_bpm(features, seconds)
-            events.extend(
-                self.air_mode.update(
-                    features, frame, seconds, self.band.bpm,
-                    christmas_active=self.christmas.enabled, lookahead=lookahead,
-                )
-            )
-            chord_spec = self.core_conductor.active_chord_from_torso(self.band.profile, features, self.band.profile.progression[0])
-            chord_deg = self.air_mode.chord_degree
-            drum_limb = 3
-            bass_limb = 2 if self.air_mode.instrument != 'drums' else None
-            lead_limb = 1 if self.air_mode.instrument != 'drums' else None
-            chord_limb = 0 if self.air_mode.instrument != 'drums' else None
+            events.extend(self.air_mode.update(features, frame, seconds, self.band.bpm, lookahead, pose=pose))
+            return events
 
         # Head, Shoulders, Torso & Hips actively contribute notes & groove across ALL modes!
-        events.extend(
-            self.core_conductor.update(
-                features=features,
-                style=self.band.profile,
-                chord_spec=chord_spec,
-                frame=frame,
-                seconds=seconds,
-                play_mode=self.play_mode,
-                drum_limb=drum_limb,
-                bass_limb=bass_limb,
-                lead_limb=lead_limb,
-                chord_limb=chord_limb,
-            )
+        core_evs = self.core_conductor.update(
+            features=features,
+            style=self.band.profile,
+            chord_spec=chord_spec,
+            frame=frame,
+            seconds=seconds,
+            play_mode=self.play_mode,
+            drum_limb=drum_limb,
+            bass_limb=bass_limb,
+            lead_limb=lead_limb,
+            chord_limb=chord_limb,
         )
+        events.extend(core_evs)
+        if (
+            self.play_mode == 'band'
+            and self.core_conductor.last_call_degrees
+            and self.core_conductor.last_call_frame > self._last_call_frame_forwarded
+        ):
+            self._last_call_frame_forwarded = self.core_conductor.last_call_frame
+            self.band.register_performer_call(self.core_conductor.last_call_degrees, self.core_conductor.last_call_frame)
 
-        if self.christmas.enabled:
-            events.extend(
-                self.christmas.update(
-                    features=features,
-                    frame=frame,
-                    seconds=seconds,
-                    tick=self.tick,
-                    bpm=self.band.bpm,
-                    base_midi=self.band.profile.base_midi,
-                    scale=self.band.profile.scale,
-                    chord_degree=chord_deg,
-                    beat_active=self.band.beat_active,
-                    drum_limb=drum_limb,
-                    bell_limb=lead_limb,
-                )
-            )
         return events
 
     def controls(self, features: Features) -> dict:
+        if self.play_mode == 'remix' and self.remix_mode is not None:
+            return self.remix_mode.controls(features, self.band.bpm, self.band.beat_active)
         if self.play_mode == 'limbs':
             base_ctrl = self.limbs_mode.controls(features, self.band.bpm)
-            return self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=True)
-        if self.play_mode == 'air':
+            out = self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=True)
+        elif self.play_mode == 'air':
             base_ctrl = self.air_mode.controls(features, self.band.bpm)
-            return self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=True)
-        base_ctrl = self.band.controls(features)
-        intent = self.core_conductor.rhythm_intent(features)
-        enriched = self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=(intent >= 0.22))
-        if intent < 0.22 and not getattr(self.band, 'custom_groove_active', False):
-            # Keep drum bus tucked solely for intentional one-shot nods/shimmies when standing without groove intent.
-            enriched['gain'][3] = min(enriched['gain'][3], 0.75)
-        return enriched
+            out = self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=True)
+        else:
+            base_ctrl = self.band.controls(features)
+            intent = self.core_conductor.rhythm_intent(features)
+            out = self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=(intent >= 0.22))
+            if intent < 0.22 and not getattr(self.band, 'custom_groove_active', False):
+                # Keep drum bus tucked solely for intentional one-shot nods/shimmies when standing without groove intent.
+                out['gain'][3] = min(out['gain'][3], 0.75)
+
+        if self.remix_mode is not None:
+            backing = 0.80 if self.play_mode in ('air', 'limbs') else 0.68
+            self.remix_mode.stem_levels = [0.0 if m else backing for m in self.remix_mode.stem_muted]
+            out['stem_volumes'] = list(self.remix_mode.stem_levels)
+        return out
 
 
 __all__ = [

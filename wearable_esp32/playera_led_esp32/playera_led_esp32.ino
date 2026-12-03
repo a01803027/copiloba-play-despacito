@@ -46,7 +46,7 @@
 #define DEFAULT_REV_LEFT    true
 
 // Nordic UART Service (NUS) BLE UUIDs — matches composer/wearable/protocol.py
-#define BLE_DEVICE_NAME     "CV-DAW-SHIRT"
+#define BLE_DEVICE_NAME     "Playera_LED_ESP32"
 #define NUS_SERVICE_UUID    "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 #define NUS_RX_CHAR_UUID    "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 #define NUS_TX_CHAR_UUID    "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
@@ -67,8 +67,12 @@ static inline uint16_t totalLeds() {
 // Live continuous state driven by STM32MP257F-DK / Mac
 static uint8_t  gLeftFill   = 0;
 static uint8_t  gRightFill  = 0;
+static float    gLeftSmooth = 0.0f;
+static float    gRightSmooth = 0.0f;
+static float    gLeftVel    = 0.0f;
+static float    gRightVel   = 0.0f;
 static uint8_t  gEnergy     = 35;   // 0..99
-static uint8_t  gPaletteId  = 1;    // 0..5 (6 CV-DAW musical styles)
+static uint8_t  gPaletteId  = 2;    // 0..5 (6 CV-DAW musical styles + remix)
 static float    gBeatPulse  = 0.0f; // 0..1 decays smoothly after each BPM beat tick
 static bool     gStripOff   = false;
 
@@ -85,6 +89,7 @@ enum FxKind : uint8_t {
     FX_FREEZE_ICE,
     FX_STOMP_L,
     FX_STOMP_R,
+    FX_SQUAT_DIVE,
     FX_CUSTOM_BLOOM,
     FX_TEST_SEGMENTS
 };
@@ -148,15 +153,22 @@ class ShirtServerCallbacks : public BLEServerCallbacks {
 class NusRxCallbacks : public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* pCharacteristic) override {
         String rx = pCharacteristic->getValue();
+        bool sawNewline = false;
         for (size_t i = 0; i < rx.length(); ++i) {
             char c = rx[i];
             if (c == '\r') continue;
             if (c == '\n') {
                 enqueueLine(gBleAccum, gBleAccumLen);
                 gBleAccumLen = 0;
+                sawNewline = true;
             } else if (gBleAccumLen + 1 < CMD_MAX_CHARS) {
                 gBleAccum[gBleAccumLen++] = c;
             }
+        }
+        // Also support single-packet commands without trailing '\n' (e.g. "L12", "R24", "OFF").
+        if (!sawNewline && gBleAccumLen > 0) {
+            enqueueLine(gBleAccum, gBleAccumLen);
+            gBleAccumLen = 0;
         }
     }
 };
@@ -179,9 +191,9 @@ static inline uint16_t rightArmPixel(uint16_t idx) {
 // 6 Genre-Authentic Color Palettes matching CV-DAW styles (0..5)
 static void styleColors(uint8_t pal, CRGB& primary, CRGB& secondary, CRGB& accent) {
     switch (pal % 6) {
-        case 0: // Dream Ambient: Ocean Cyan & Deep Violet
-            primary = CRGB(0, 190, 255); secondary = CRGB(130, 40, 255); accent = CRGB(180, 245, 255); break;
-        case 1: // Melodic House: Club Gold, Magenta & Cyan
+        case 0: // Unplugged Acoustic: Warm Cedar Amber & Candlelight Gold
+            primary = CRGB(255, 145, 35); secondary = CRGB(205, 85, 25); accent = CRGB(255, 230, 155); break;
+        case 1: // Live Remix / Club: Club Gold, Magenta & Cyan
             primary = CRGB(255, 165, 20); secondary = CRGB(255, 25, 145); accent = CRGB(60, 245, 255); break;
         case 2: // Lo-Fi / Nu-Jazz: Warm Sunset Amber & Rose
             primary = CRGB(255, 115, 35); secondary = CRGB(215, 55, 110); accent = CRGB(255, 210, 140); break;
@@ -269,6 +281,7 @@ static void parseCommand(const char* line) {
             else if (strcmp(code, "FR") == 0) startFx(FX_FREEZE_ICE,   950, inten);
             else if (strcmp(code, "KL") == 0) startFx(FX_STOMP_L,      300, inten);
             else if (strcmp(code, "KR") == 0) startFx(FX_STOMP_R,      300, inten);
+            else if (strcmp(code, "SD") == 0) startFx(FX_SQUAT_DIVE,   700, inten);
             else if (strcmp(code, "CU") == 0) startFx(FX_CUSTOM_BLOOM, 820, inten);
         }
     }
@@ -314,19 +327,46 @@ static void renderFrame(uint32_t nowMs) {
     }
     gBeatPulse *= 0.88f; // Crisp ~110ms beat decay at 120 FPS
 
-    // 3. Base Layer — Left & Right Arm Musical Fill Bars (grow from shoulder -> wrist)
-    uint8_t armBri = (uint8_t)constrain((int)(65.0f + 160.0f * eNorm), 50, 240);
-    for (uint16_t i = 0; i < gLeftFill && i < gLeftCount; ++i) {
-        uint8_t grad = (uint8_t)((uint32_t)i * 255 / max((uint16_t)1, gLeftCount));
-        CRGB c = blend(primary, secondary, grad);
-        c.nscale8_video(armBri);
-        leds[leftArmPixel(i)] = c;
+    // 3. Base Layer — 120 FPS Spring-Damped Fluid Sleeve Waves + Velocity Ripples & Breathing Idle Embers
+    float prevL = gLeftSmooth;
+    float prevR = gRightSmooth;
+    gLeftVel  = gLeftVel  * 0.76f + ((float)gLeftFill  - gLeftSmooth)  * 0.14f;
+    gRightVel = gRightVel * 0.76f + ((float)gRightFill - gRightSmooth) * 0.14f;
+    gLeftSmooth  = constrain(gLeftSmooth  + gLeftVel,  0.0f, (float)gLeftCount);
+    gRightSmooth = constrain(gRightSmooth + gRightVel, 0.0f, (float)gRightCount);
+    float speedL = fabsf(gLeftSmooth - prevL);
+    float speedR = fabsf(gRightSmooth - prevR);
+
+    uint8_t armBri = (uint8_t)constrain((int)(65.0f + 160.0f * eNorm), 48, 240);
+    uint8_t idleBreath = (gEnergy < 16) ? beatsin8(22, 14, 52) : 0;
+
+    for (uint16_t i = 0; i < gLeftCount; ++i) {
+        if ((float)i <= gLeftSmooth) {
+            float edge = constrain(gLeftSmooth - (float)i, 0.0f, 1.0f);
+            uint8_t grad = (uint8_t)((uint32_t)i * 255 / max((uint16_t)1, gLeftCount));
+            uint8_t ripple = (uint8_t)constrain((int)(speedL * 140.0f * (0.5f + 0.5f * sinf((float)i * 0.6f - nowMs * 0.02f))), 0, 90);
+            CRGB c = blend(primary, secondary, grad);
+            c.nscale8_video((uint8_t)constrain((int)((armBri + ripple) * edge), 0, 255));
+            leds[leftArmPixel(i)] += c;
+        } else if (idleBreath > 0 && i < 4) {
+            CRGB ember = primary;
+            ember.nscale8_video(idleBreath / (i + 1));
+            leds[leftArmPixel(i)] += ember;
+        }
     }
-    for (uint16_t i = 0; i < gRightFill && i < gRightCount; ++i) {
-        uint8_t grad = (uint8_t)((uint32_t)i * 255 / max((uint16_t)1, gRightCount));
-        CRGB c = blend(secondary, accent, grad);
-        c.nscale8_video(armBri);
-        leds[rightArmPixel(i)] = c;
+    for (uint16_t i = 0; i < gRightCount; ++i) {
+        if ((float)i <= gRightSmooth) {
+            float edge = constrain(gRightSmooth - (float)i, 0.0f, 1.0f);
+            uint8_t grad = (uint8_t)((uint32_t)i * 255 / max((uint16_t)1, gRightCount));
+            uint8_t ripple = (uint8_t)constrain((int)(speedR * 140.0f * (0.5f + 0.5f * sinf((float)i * 0.6f - nowMs * 0.02f))), 0, 90);
+            CRGB c = blend(secondary, accent, grad);
+            c.nscale8_video((uint8_t)constrain((int)((armBri + ripple) * edge), 0, 255));
+            leds[rightArmPixel(i)] += c;
+        } else if (idleBreath > 0 && i < 4) {
+            CRGB ember = secondary;
+            ember.nscale8_video(idleBreath / (i + 1));
+            leds[rightArmPixel(i)] += ember;
+        }
     }
 
     // 4. Overlay Layer — Active 120 FPS Choreography Event FX!
@@ -429,6 +469,18 @@ static void renderFrame(uint32_t nowMs) {
                         if (gActiveFx == FX_STOMP_R) leds[rightArmPixel(i)] += boom;
                         else                         leds[leftArmPixel(i)]  += boom;
                     }
+                    break;
+                }
+                case FX_SQUAT_DIVE: {
+                    // Underwater deep-ocean blue compression wave pulling inward from wrists -> chest!
+                    float inv = 1.0f - prog;
+                    uint16_t posL = (uint16_t)(inv * (gLeftCount - 1));
+                    uint16_t posR = (uint16_t)(inv * (gRightCount - 1));
+                    CRGB deep = CRGB(10, 95, 255);
+                    deep.nscale8_video(fxBri);
+                    for (uint16_t i = 0; i < gChestCount; ++i) leds[chestPixel(i)] += CRGB(0, 45, fxBri);
+                    leds[leftArmPixel(posL)] += deep;
+                    leds[rightArmPixel(posR)] += deep;
                     break;
                 }
                 case FX_CUSTOM_BLOOM: {

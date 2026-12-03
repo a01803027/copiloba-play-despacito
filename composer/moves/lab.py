@@ -11,7 +11,7 @@ Usage:
       .venv-mac/bin/python -m composer.moves.lab --record-move idle_random --clips 12 --clip-seconds 1.2
 
   3) Offline replay & before/after benchmark against any recorded diagnostic JSONL:
-      .venv-mac/bin/python -m composer.moves.lab --replay artifacts/diag_house_20261123_182101.jsonl
+      .venv-mac/bin/python -m composer.moves.lab --replay artifacts/diag_lofi_20261123_182101.jsonl
 """
 from __future__ import annotations
 

@@ -1,6 +1,6 @@
 # CV-DAW — Complete Commands & Modes Reference Guide
 
-All commands below assume you run from the project root (`/Users/yucateco/workspace/copiloba-play-despacito`).
+All commands below assume you run from the project root (`~/DJ`).
 - On **macOS**, either run `source .venv-mac/bin/activate` once per terminal (and replace `.venv-mac/bin/python` with `python`), or copy-paste the `.venv-mac/bin/python ...` commands directly.
 - On **STM32MP257F-DK**, replace `.venv-mac/bin/python` with `python3` (see [Section 8](#8-stm32mp257f-dk-embedded-board-commands)).
 
@@ -9,26 +9,20 @@ All commands below assume you run from the project root (`/Users/yucateco/worksp
 ## 1. Quick-Start Cheat Sheet (Most Used Commands)
 
 ```bash
-# Default Live Full-Body Band (Melodic House):
-.venv-mac/bin/python -m composer.app --mode camera --style house --launch-engine
+# Default Live Full-Body Band (Lo-Fi):
+.venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine
 
 # Acoustic Unplugged Band (Studio Grand Piano + Nylon Guitar + Upright Bass):
 .venv-mac/bin/python -m composer.app --mode camera --style unplugged --launch-engine
 
-# Live Funk & Rock Band (Steel Guitar + Electric Tube Guitar + Slap Bass + Studio Drums):
-.venv-mac/bin/python -m composer.app --mode camera --style funk_band --launch-engine
-
 # Mode A — 4-Limb Band (Assign an instrument to each arm & leg):
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets piano,electric_guitar,electric_bass,drums --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,rhodes,drums --launch-engine
 
 # Mode B — Physical 6-String Air Guitar:
-.venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument guitar --style funk_band --launch-engine
-
-# Christmas Sleigh Bells & Celesta Easter Egg:
-.venv-mac/bin/python -m composer.app --mode camera --style unplugged --christmas --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument guitar --style unplugged --launch-engine
 
 # Record a 30-Second Live Diagnostic Session (WAV + JSONL + Markdown Report):
-.venv-mac/bin/python -m composer.app --mode camera --style house --launch-engine --diagnose 30
+.venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --diagnose 30
 ```
 
 ---
@@ -39,41 +33,34 @@ All commands below assume you run from the project root (`/Users/yucateco/worksp
 Your whole body conducts an interactive band (legs/hips drive rhythm & bass; arms/torso/shoulders/head sculpt chords, melodies, harmonies & studio FX).
 
 ```bash
-# Choose any of the 8 built-in electronic, acoustic, and live-band styles:
-.venv-mac/bin/python -m composer.app --mode camera --play-mode band --style ambient --launch-engine
-.venv-mac/bin/python -m composer.app --mode camera --play-mode band --style house --launch-engine
+# Choose any of the five available styles:
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style lofi --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style latin --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style synthwave --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style dnb --launch-engine
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --style unplugged --launch-engine
-.venv-mac/bin/python -m composer.app --mode camera --play-mode band --style funk_band --launch-engine
 
 # Full-Body Band + Custom Dance Move Recognition (DTW templates and/or trained TCN):
-.venv-mac/bin/python -m composer.app --mode camera --style house --dtw-dir datasets/moves --launch-engine
-.venv-mac/bin/python -m composer.app --mode camera --style house --tcn-model models/dance_tcn.npz --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --style lofi --dtw-dir datasets/moves --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --style lofi --tcn-model models/dance_tcn.npz --launch-engine
 ```
 
 ### 2.2 Mode A — 4-Limb Instrument Mapper (`--play-mode limbs`)
 Assigns independent instruments to **`Left Arm, Right Arm, Left Leg, Right Leg`** with automatic harmonic scale locking and duet voicings.
 
-**Available Instrument IDs for `--limb-presets L_ARM,R_ARM,L_LEG,R_LEG`:**
-`piano` · `nylon_guitar` · `steel_guitar` · `electric_guitar` · `electric_bass` · `upright_bass` · `drums` · `latin_perc` · `rhodes` · `synth` · `christmas_bells`
+**Available Instrument IDs for `--limb-presets nylon_guitar,electric_guitar,rhodes,drums`:**
+`nylon_guitar` · `electric_guitar` · `rhodes` · `synth` · `drums`
 
-**Curated Rig Shortcuts for `--limb-presets`:**
-- `rock_funk_band` $\rightarrow$ `steel_guitar,electric_guitar,electric_bass,drums`
-- `piano_jazz_trio` $\rightarrow$ `piano,piano,upright_bass,drums`
-- `acoustic_fiesta` $\rightarrow$ `nylon_guitar,piano,latin_perc,electric_bass`
-- `full_drum_perc` $\rightarrow$ `latin_perc,drums,drums,drums`
+Rigs are `guitars`, `keys`, `acoustic` and `full_drum_perc`.
 
 ```bash
 # Launch with a named 4-limb rig:
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets rock_funk_band --style funk_band --launch-engine
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets piano_jazz_trio --style unplugged --launch-engine
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets acoustic_fiesta --style latin --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets guitars --style unplugged --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets keys --style unplugged --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets acoustic --style latin --launch-engine
 
 # Launch with your own custom 4-limb combination (Left Arm, Right Arm, Left Leg, Right Leg):
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,upright_bass,latin_perc --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,rhodes,drums --launch-engine
 ```
 
 ### 2.3 Mode B — Hero "Air Instrument" Mode (`--play-mode air`)
@@ -81,36 +68,26 @@ Turns your entire body into one physical instrument (`guitar`, `piano`, or `drum
 
 ```bash
 # 6-String Air Guitar (Left hand = chord neck, Right hand = 6-string strum, Lean = tube crunch/bend, Feet = kick/hat):
-.venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument guitar --style funk_band --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument guitar --style unplugged --launch-engine
 
-# Concert Grand Air Piano (Left hand = bass/5th shells, Right hand = 2-octave keys, Squat = sustain pedal):
+# Concert Grand Air Piano (both hands share a chromatic keyboard; squat = sustain):
 .venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument piano --style unplugged --launch-engine
 
-# Spatial Air Drum Kit (6 virtual upper-body drum/cymbal pads + 2 foot pedals):
+# Spatial Air Drum Kit (three heights per arm and two foot pedals):
 .venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument drums --launch-engine
 ```
 
-### 2.4 Christmas Bell Easter Egg (`--christmas` or Live `[J]` Key)
-Works on top of **any** mode (`band`, `limbs`, or `air`): adds beat-locked Sleigh Jingle Bells, Celesta chimes, festive burst hooks, and falling snow on the HUD.
-
-```bash
-.venv-mac/bin/python -m composer.app --mode camera --style unplugged --christmas --launch-engine
-.venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument piano --christmas --launch-engine
-```
-
----
 
 ## 3. Live Keyboard Shortcuts (While Window Is Focused)
 
 ### Main Studio Window (`composer.app`)
 | Key | Effect |
 | :---: | :--- |
-| **`1` – `8`** | Switch directly to Style `1..8` (`1` Ambient, `2` House, `3` Lo-Fi, `4` Latin, `5` Synthwave, `6` DnB, `7` Unplugged, `8` Funk Band) |
+| **1–5** | Select the current style |
 | **`N` / `]`** or **`P` / `[`** | Cycle Next / Previous musical style |
 | **`M`** | Cycle **Play Mode**: `FULL-BODY BAND` $\rightarrow$ `4-LIMB MAPPER` $\rightarrow$ `AIR INSTRUMENT` |
 | **`I`** | Cycle sub-instrument: swaps **Air Instrument** (`Guitar → Piano → Drums`) in `air` mode, **4-Limb Rig** in `limbs` mode, or **Style** in `band` mode |
 | **`Z` / `X` / `C` / `V`** | Cycle individual instrument on **Left Arm (`Z`)**, **Right Arm (`X`)**, **Left Leg (`C`)**, **Right Leg (`V`)** *(auto-switches to `limbs` mode)* |
-| **`J`** | Toggle **Christmas Bell Easter Egg** ON / OFF |
 | **`Space` / `B`** | Toggle backing drum beat ON / OFF |
 | **`T`** | Lock / unlock automatic body BPM sync |
 | **`q`** | Quit cleanly |
@@ -129,14 +106,14 @@ Works on top of **any** mode (`band`, `limbs`, or `air`): adds beat-locked Sleig
 
 ```bash
 # 1. Live Audio + Vision Flight Recorder (saves .wav + .jsonl + _report.md in artifacts/):
-.venv-mac/bin/python -m composer.app --mode camera --style house --launch-engine --diagnose 30
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --style funk_band --launch-engine --diagnose 30
+.venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --diagnose 30
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --style unplugged --launch-engine --diagnose 30
 
 # 2. Re-analyze any previously recorded diagnostic JSONL (+ WAV) into a fresh report:
-.venv-mac/bin/python -m composer.diagnose artifacts/diag_house_<timestamp>.jsonl
+.venv-mac/bin/python -m composer.diagnose artifacts/diag_lofi_<timestamp>.jsonl
 
 # 3. Pre-recorded Video File Input (instead of live webcam):
-.venv-mac/bin/python -m composer.app --mode video --video path/to/dance.mp4 --style house --launch-engine
+.venv-mac/bin/python -m composer.app --mode video --video path/to/dance.mp4 --style lofi --launch-engine
 
 # 4. Headless / No-Camera Synthetic Mock Run (renders offline WAV without speakers or webcam):
 .venv-mac/bin/python -m composer.app --mode mock --style unplugged --launch-engine --offline-audio --no-window --record artifacts/mock_preview.wav --seconds 15
@@ -170,7 +147,7 @@ Zero-audio workbench for testing kinematics, recording custom dance moves, audit
 .venv-mac/bin/python -m composer.moves.lab --dtw-dir datasets/moves --diagnose 25
 
 # 7. Replay an Old Diagnostic JSONL Through the Current Recognizer Pipeline Offline:
-.venv-mac/bin/python -m composer.moves.lab --replay artifacts/diag_house_<timestamp>.jsonl --dtw-dir datasets/moves
+.venv-mac/bin/python -m composer.moves.lab --replay artifacts/diag_lofi_<timestamp>.jsonl --dtw-dir datasets/moves
 ```
 
 ---
@@ -214,7 +191,7 @@ Works over **BLE Low Energy (`CV-DAW-SHIRT`)** or **USB Serial (`115200` baud)**
 .venv-mac/bin/python -m composer.wearable.cli --mode serial --port /dev/cu.usbserial-0001 --demo
 
 # 5. Run Full Live CV-DAW Instrument + Synced BLE LED Shirt:
-.venv-mac/bin/python -m composer.app --mode camera --style house --launch-engine --wearable ble --wearable-leds 25,10,25
+.venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --wearable ble --wearable-leds 25,10,25
 
 # 6. Test Moves Lab Directly With the BLE LED Shirt (Zero Audio):
 .venv-mac/bin/python -m composer.moves.lab --dtw-dir datasets/moves --wearable ble --wearable-leds 25,10,25
@@ -280,11 +257,10 @@ MPLCONFIGDIR=/tmp/mplcache .venv-mac/bin/python -m unittest discover -s tests -v
 | Flag | Values / Default | Description |
 | :--- | :--- | :--- |
 | `--mode` | `camera` *(default)*, `video`, `mock` | Input source (`camera`, `--video file.mp4`, or synthetic `mock`) |
-| `--style` / `--genre` | `ambient`, `house` *(default)*, `lofi`, `latin`, `synthwave`, `dnb`, `unplugged`, `funk_band` | Musical style & harmonic key |
-| `--play-mode` | `band` *(default)*, `limbs`, `air` | Mode D (`band`), Mode A (`limbs`), or Mode B (`air`) |
+| `--style` / `--genre` | `lofi` (default), `latin`, `synthwave`, `dnb`, `unplugged` | Musical style |
+| `--play-mode` | `band` *(default)*, `limbs`, `air`, `ensemble` | Mode D (`band`), Mode A (`limbs`), or Mode B (`air`) |
 | `--limb-presets` | `L_ARM,R_ARM,L_LEG,R_LEG` or rig key | Custom 4-limb instruments for `--play-mode limbs` |
 | `--air-instrument` | `guitar` *(default)*, `piano`, `drums` | Hero instrument for `--play-mode air` |
-| `--christmas` | flag (`False`) | Enable Christmas Sleigh Bells & Celesta Easter Egg (`[J]` in live window) |
 | `--launch-engine` | flag (`False`) | Automatically start & stop the C++20 `cv-daw-engine` process |
 | `--camera` | int (`None`) | Explicit OpenCV camera index override |
 | `--gstreamer` | pipeline str (`None`) | GStreamer capture pipeline (e.g. STM32 CSI/V4L2) |

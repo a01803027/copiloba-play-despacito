@@ -31,7 +31,7 @@ class DiagnosticFlightRecorderTests(unittest.TestCase):
                 wf.setframerate(rate)
                 wf.writeframes(pcm.tobytes())
 
-            composer = Composer(seed=7, genre='house')
+            composer = Composer(seed=7, genre='synthwave')
             rec = SessionRecorder(jsonl_path, wav_path, {'mode': 'test'})
             pts = [(0.5, 0.5, 0.0, 0.9)] * 33
             for i in range(120):

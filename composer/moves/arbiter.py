@@ -1,14 +1,14 @@
 """Central Dual-Channel Move Priority, Temporal Spotlight & Intent-Shield Arbiter (v2).
 
 Resolves simultaneous AND cross-frame move collisions across:
-  - Upper-Body Channel: OVERHEAD_DROP > ARMS_CROSS_CUT > CUSTOM_TIER2 > DOUBLE_ARM_RISE
+  - Upper-Body Channel: OVERHEAD_DROP > ARMS_CROSS_CUT / CUSTOM_TIER2 (complexity-ranked) > DOUBLE_ARM_RISE
                         > ARM_WAVE > OPEN_BURST > BODY_FREEZE > HARD_PUNCH > LIGHT_PUNCH
-  - Lower-Body Channel: JUMP_HIT > SQUAT_RISE > KNEE_STOMP > FOOT_STEP
+  - Lower-Body Channel: JUMP_HIT > HIP_DROP_LEFT/RIGHT > SQUAT_RISE > KNEE_STOMP > FOOT_STEP
 
 Key musical guarantees:
   1. Independent Upper vs. Lower channels so footwork and upper-body gestures can groove together,
      while at most ONE move per channel can fire in a given frame.
-  2. Rolling Temporal Spotlight Lock: major upper-body moves claim a ~0.55s–0.75s exclusivity window
+  2. Rolling Temporal Spotlight Lock: major upper-body moves claim a 0.55s–1.0s exclusivity window
      so intermediate/trailing arm motion cannot leak accidental punches or bursts.
   3. Tier 2 Intent Shield: when a custom Tier 2 (DTW / Keras TCN) dance move is actively forming
      (`tier2_confidence >= 0.48`), opportunistic Tier 1 sub-gestures (`LIGHT_PUNCH`, `HARD_PUNCH`,
@@ -18,7 +18,10 @@ from __future__ import annotations
 
 from typing import Iterable
 
+HIP_DROPS = frozenset({'HIP_DROP_LEFT', 'HIP_DROP_RIGHT'})
+
 LOWER_BODY_MOVES: frozenset[str] = frozenset({
+    *HIP_DROPS,
     'JUMP_HIT',
     'SQUAT_RISE',
     'KNEE_STOMP',
@@ -26,6 +29,7 @@ LOWER_BODY_MOVES: frozenset[str] = frozenset({
 })
 
 TIER1_KNOWN_MOVES: frozenset[str] = frozenset({
+    *HIP_DROPS,
     'OVERHEAD_DROP',
     'ARMS_CROSS_CUT',
     'JUMP_HIT',
@@ -47,6 +51,8 @@ MOVE_PRIORITY: dict[str, int] = {
     'OVERHEAD_DROP': 98,
     'ARMS_CROSS_CUT': 95,
     'JUMP_HIT': 92,
+    'HIP_DROP_LEFT': 89,
+    'HIP_DROP_RIGHT': 89,
     # Custom Tier 2 moves default to CUSTOM_TIER2_PRIORITY = 90
     'DOUBLE_ARM_RISE': 86,
     'SQUAT_RISE': 84,
@@ -65,9 +71,11 @@ def is_custom_move(kind: str) -> bool:
     return kind not in TIER1_KNOWN_MOVES
 
 
-def move_priority(kind: str) -> int:
+def move_priority(kind: str, complexity: float = 0.0) -> int:
     """Return priority score (custom Tier 2 moves outrank generic Tier 1 punches/waves/bursts)."""
-    return MOVE_PRIORITY.get(kind, CUSTOM_TIER2_PRIORITY)
+    if kind in MOVE_PRIORITY:
+        return MOVE_PRIORITY[kind]
+    return CUSTOM_TIER2_PRIORITY + round(6 * max(0.0, min(1.0, complexity)))
 
 
 def move_channel(kind: str) -> str:
@@ -82,6 +90,7 @@ class MoveArbiter:
     CUSTOM_SPOTLIGHT_SECONDS = 0.75
     LOWER_SPOTLIGHT_SECONDS = 0.45
     TIER2_SHIELD_CONFIDENCE = 0.48
+    FOOTSTEP_SHIELD_COMPLEXITY = 0.50
 
     def __init__(self):
         self.reset()
@@ -93,6 +102,7 @@ class MoveArbiter:
         self._lower_lock_until = -1e9
         self._lower_lock_prio = 0
         self._lower_lock_kind = ''
+        self._footstep_lock_until = -1e9
         self.suppressed_count = 0
 
     def arbitrate(
@@ -104,6 +114,7 @@ class MoveArbiter:
         soundwave_rise: float = 0.0,
         arms_crossed: bool = False,
         tier2_confidence: float = 0.0,
+        tier2_complexity: float = 0.0,
     ) -> list:
         """Return conflict-free MoveEvents (at most 1 Upper-Body + 1 Lower-Body move per frame)."""
         # Release state-tied locks immediately once the dancer exits that continuous posture.
@@ -134,13 +145,14 @@ class MoveArbiter:
         has_custom_now = any(is_custom_move(ev.kind) for ev in items)
         tier2_shield = has_custom_now or (tier2_confidence >= self.TIER2_SHIELD_CONFIDENCE)
 
+        complex_intent = tier2_confidence >= self.TIER2_SHIELD_CONFIDENCE and tier2_complexity >= self.FOOTSTEP_SHIELD_COMPLEXITY
         accepted = []
         channel_taken = {'upper': False, 'lower': False}
 
-        ordered = sorted(items, key=lambda e: (-move_priority(e.kind), -e.intensity))
+        ordered = sorted(items, key=lambda e: (-move_priority(e.kind, e.complexity), -e.intensity))
         for ev in ordered:
             kind = ev.kind
-            prio = move_priority(kind)
+            prio = move_priority(kind, ev.complexity)
             chan = move_channel(kind)
 
             # 1) Anti-wiggle hardware/pose glitch guard.
@@ -165,6 +177,10 @@ class MoveArbiter:
                 self.suppressed_count += 1
                 continue
 
+            if kind == 'FOOT_STEP' and (complex_intent or timestamp < self._footstep_lock_until):
+                self.suppressed_count += 1
+                continue
+
             # 4) Same-frame single-slot rule per body channel (highest priority wins the channel).
             if channel_taken[chan]:
                 self.suppressed_count += 1
@@ -184,7 +200,9 @@ class MoveArbiter:
 
             if chan == 'upper':
                 if is_custom_move(kind):
-                    self._upper_lock_until = timestamp + self.CUSTOM_SPOTLIGHT_SECONDS
+                    self._upper_lock_until = timestamp + self.CUSTOM_SPOTLIGHT_SECONDS + 0.25 * ev.complexity
+                    if ev.complexity >= self.FOOTSTEP_SHIELD_COMPLEXITY:
+                        self._footstep_lock_until = self._upper_lock_until
                     self._upper_lock_prio = prio
                     self._upper_lock_kind = kind
                 elif prio >= MOVE_PRIORITY['BODY_FREEZE']:

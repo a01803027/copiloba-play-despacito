@@ -52,6 +52,38 @@ def resample_sequence(
     return out
 
 
+def biomechanical_complexity(seq: np.ndarray) -> float:
+    """Score ten independent motion signals in the legacy 24-D pose vector.
+
+    Eight joint trajectories (shoulders, elbows, wrists, knees) plus hip
+    elevation and torso lean. Exclude redundant wrist velocities and bends.
+    """
+    motion = np.asarray(seq)
+    if motion.ndim != 2 or motion.shape[1] != FEATURE_DIM or len(motion) < 3:
+        return 0.0
+    # Fixed sample count makes the reversal deadband comparable at different FPS.
+    times = np.linspace(0, len(motion) - 1, 16)
+    left = times.astype(np.intp)
+    weight = (times - left)[:, None]
+    motion = motion[left] + weight * (motion[np.minimum(left + 1, len(motion) - 1)] - motion[left])
+    if not np.isfinite(motion).all():
+        return 0.0
+    coords = motion[:, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 18, 19, 20, 21]].reshape(16, 8, 2)
+    # Use the larger-excursion axis per joint so a diagonal counts only once.
+    axes = np.ptp(coords, axis=0).argmax(axis=1)
+    signals = np.column_stack((coords[:, np.arange(8), axes], motion[:, 22:24]))
+    spans = np.ptp(signals, axis=0)
+    active = spans >= 0.12
+    if not np.any(active):
+        return 0.0
+    changes = np.diff(signals[:, active], axis=0)
+    turns = 0
+    for delta in changes.T:
+        direction = np.sign(delta[np.abs(delta) > 0.018])
+        turns += min(3, np.count_nonzero(np.diff(direction)))
+    return float(0.55 * active.mean() + 0.25 * np.minimum(spans / 0.8, 1).mean() + 0.20 * turns / 30)
+
+
 def extract_time_window(
     features: np.ndarray,
     timestamps: np.ndarray | None = None,
@@ -196,6 +228,7 @@ class StreamingDtwMatcher:
         self.eval_stride = max(1, eval_stride)
         self.templates: dict[str, list[np.ndarray]] = {}
         self.label_durations: dict[str, float] = {}
+        self.label_complexities: dict[str, float] = {}
         self.label_thresholds: dict[str, float] = {}
 
         if templates:
@@ -206,6 +239,7 @@ class StreamingDtwMatcher:
                 if not resampled:
                     continue
                 self.templates[lbl] = resampled
+                self.label_complexities[lbl] = float(np.median([biomechanical_complexity(s) for s in resampled]))
                 self.label_durations[lbl] = float(
                     label_durations[lbl] if (label_durations and lbl in label_durations) else window_seconds
                 )
@@ -228,6 +262,7 @@ class StreamingDtwMatcher:
         self._frame_count = 0
         self.last_scores: dict[str, float] = {}
         self.last_distances: dict[str, float] = {}
+        self.last_progress: dict[str, float] = {}
 
     @classmethod
     def from_directory(cls, dataset_dir: Path, **kwargs) -> 'StreamingDtwMatcher':
@@ -290,12 +325,15 @@ class StreamingDtwMatcher:
         best: DtwMatch | None = None
         scores: dict[str, float] = {}
         dists: dict[str, float] = {}
+        progress_map: dict[str, float] = {}
 
         # Multi-scale speed invariance: test 0.72x (fast), 1.00x (normal), and 1.35x (slow) durations!
         for label, clips in self.templates.items():
             base_dur = self.label_durations.get(label, self.window_seconds)
             thresh = self.label_thresholds.get(label, self.max_distance)
             label_best_dist = float('inf')
+            best_q: np.ndarray | None = None
+            best_tpl: np.ndarray | None = None
 
             for scale in (0.72, 1.00, 1.35):
                 q = self._query_at_duration(base_dur * scale)
@@ -304,23 +342,36 @@ class StreamingDtwMatcher:
                 # At least one coordinate/angle channel must exhibit real temporal motion (>= 0.055).
                 if float(np.max(np.std(q, axis=0))) < 0.055:
                     continue
-                d = min(banded_dtw_distance(q, tpl, band=self.band) for tpl in clips)
-                if d < label_best_dist:
-                    label_best_dist = d
+                for tpl in clips:
+                    d = banded_dtw_distance(q, tpl, band=self.band)
+                    if d < label_best_dist:
+                        label_best_dist = d
+                        best_q = q
+                        best_tpl = tpl
 
             dists[label] = label_best_dist
             if not np.isfinite(label_best_dist):
                 scores[label] = 0.0
+                progress_map[label] = 0.0
                 continue
 
             # Map distance smoothly onto [0..1] where `dist == thresh` -> `min_confidence` (0.32).
             conf = float(max(0.0, min(1.0, 1.0 - (label_best_dist / max(thresh, 1e-4)) * (1.0 - self.min_confidence))))
             scores[label] = conf
+            if best_q is not None and best_tpl is not None and conf >= 0.30:
+                # Estimate real-time intra-move progress (0..1) by matching latest pose frame against template.
+                a_norm = normalize_for_dtw(best_q)
+                b_norm = normalize_for_dtw(best_tpl)
+                frame_dists = np.linalg.norm(b_norm - a_norm[-1], axis=1)
+                progress_map[label] = float(np.argmin(frame_dists) / max(1, len(frame_dists) - 1))
+            else:
+                progress_map[label] = 0.0
             if label_best_dist <= thresh and (best is None or conf > best.confidence):
                 best = DtwMatch(label=label, confidence=conf, distance=label_best_dist, threshold=thresh)
 
         self.last_scores = scores
         self.last_distances = dists
+        self.last_progress = progress_map
         if best is None or best.confidence < self.min_confidence:
             return []
 
@@ -330,7 +381,7 @@ class StreamingDtwMatcher:
 
         self._cooldowns[best.label] = timestamp
         kind, side = _parse_label_side(best.label)
-        return [MoveEvent(kind=kind, side=side, intensity=max(0.65, best.confidence))]
+        return [MoveEvent(kind, side, max(0.65, best.confidence), complexity=self.label_complexities[best.label])]
 
 
 def _parse_label_side(label: str) -> tuple[str, str]:
