@@ -31,7 +31,13 @@ from composer.cameras import resolve_camera
 from composer.features import FeatureExtractor, Features, mock_features
 from composer.ipc import Bridge
 from composer.modes import PerformanceController
-from composer.modes.air_instruments import AirPose, AirSettings, demo_landmarks
+from composer.modes.air_instruments import (
+    AirPose,
+    AirSettings,
+    PITCH_NAMES,
+    demo_landmarks,
+    note_name,
+)
 from composer.modes.ensemble import BUSES as ENSEMBLE_BUSES, Ensemble, ROLES as ENSEMBLE_ROLES
 from composer.moves import CANONICAL_JOINTS
 from composer.ui import draw_hud
@@ -76,6 +82,64 @@ FIESTA_ROLE_MAP: dict[str, str] = {
     'CONGAS': 'congas',
     'PIANO': 'piano',
 }
+
+DRUM_NOTE_LABELS: dict[int, str] = {
+    36: 'BOMBO',
+    38: 'TAROLA',
+    41: 'TOM DE PISO',
+    42: 'HI-HAT',
+    45: 'TOM MEDIO',
+    46: 'HI-HAT ABIERTO',
+    48: 'TOM ALTO',
+    49: 'CRASH',
+    51: 'RIDE',
+}
+
+_CHORD_TEMPLATES: tuple[tuple[frozenset[int], str], ...] = (
+    (frozenset({0, 4, 7, 11}), 'maj7'),
+    (frozenset({0, 3, 7, 10}), 'm7'),
+    (frozenset({0, 4, 7, 10}), '7'),
+    (frozenset({0, 4, 7, 14 % 12}), 'add9'),
+    (frozenset({0, 3, 7, 14 % 12}), 'm9'),
+    (frozenset({0, 4, 7}), ''),
+    (frozenset({0, 3, 7}), 'm'),
+    (frozenset({0, 3, 6}), 'dim'),
+    (frozenset({0, 4, 8}), 'aug'),
+    (frozenset({0, 5, 7}), 'sus4'),
+    (frozenset({0, 2, 7}), 'sus2'),
+    (frozenset({0, 7}), '5'),
+)
+
+
+def detect_chord_name(midi_notes: list[int] | tuple[int, ...] | set[int]) -> str:
+    """Detecta un nombre de acorde legible a partir de las notas MIDI activas."""
+    unique = sorted({int(n) for n in midi_notes if 0 <= int(n) <= 127})
+    if not unique:
+        return '--'
+    if len(unique) == 1:
+        return note_name(unique[0])
+    pcs = {n % 12 for n in unique}
+    if len(pcs) == 1:
+        return note_name(unique[0])
+
+    # Prioriza la nota mas grave como posible fundamental del acorde
+    bass_pc = unique[0] % 12
+    candidate_roots = [bass_pc] + [pc for pc in sorted(pcs) if pc != bass_pc]
+
+    for root in candidate_roots:
+        intervals = frozenset((pc - root) % 12 for pc in pcs)
+        for template, suffix in _CHORD_TEMPLATES:
+            if intervals == template:
+                return f'{PITCH_NAMES[root]}{suffix}'
+
+    for root in candidate_roots:
+        intervals = frozenset((pc - root) % 12 for pc in pcs)
+        for template, suffix in _CHORD_TEMPLATES:
+            if len(template) >= 3 and template.issubset(intervals):
+                return f'{PITCH_NAMES[root]}{suffix}'
+
+    return ' + '.join(note_name(n) for n in unique[:3])
+
 
 IDLE_CONTROLS: dict = {
     'bpm': 100.0,
@@ -277,6 +341,138 @@ class CvDawGtkBackend:
         self._composer: PerformanceController | None = None
         self._ensemble: Ensemble | None = None
 
+        # Telemetria en vivo para los visualizadores interactivos de instrumentos
+        self._ui_lock = threading.Lock()
+        self._last_guitar_hit_ts: list[float] = [-10.0] * 6
+        self._guitar_ui_hits: list[float] = [-10.0] * 6
+        self._piano_ui_hits: dict[int, float] = {}
+        self._drum_ui_hits: dict[int, tuple[float, float]] = {}
+        self._ui_state: dict = self._make_default_ui_state('guitar')
+
+    def _make_default_ui_state(self, instrument: str) -> dict:
+        octaves = int(getattr(self.args, 'piano_octaves', 3))
+        base_midi = 60 - (octaves // 2) * 12
+        return {
+            'instrument': instrument,
+            'tracked': False,
+            'chord': 'Em' if instrument == 'guitar' else '--',
+            'guitar_notes': (40, 47, 52, 55, 59, 64),
+            'guitar_string_hits': [-10.0] * 6,
+            'guitar_electric': False,
+            'piano_base_midi': base_midi,
+            'piano_num_keys': octaves * 12 + 1,
+            'piano_active_notes': {},
+            'piano_sustain': False,
+            'drum_hits': {},
+            'drum_last_label': '--',
+            'drum_hihat_open': False,
+        }
+
+    def get_ui_snapshot(self) -> dict:
+        """Devuelve una copia ligera del estado en vivo del instrumento para el hilo GTK."""
+        with self._ui_lock:
+            snap = dict(self._ui_state)
+            snap['guitar_notes'] = tuple(snap['guitar_notes'])
+            snap['guitar_string_hits'] = list(snap['guitar_string_hits'])
+            snap['piano_active_notes'] = dict(snap['piano_active_notes'])
+            snap['drum_hits'] = dict(snap['drum_hits'])
+            return snap
+
+    def _reset_ui_telemetry(self, instrument: str, chord: str = '--', guitar_notes: tuple[int, ...] | None = None) -> None:
+        self._last_guitar_hit_ts = [-10.0] * 6
+        self._guitar_ui_hits = [-10.0] * 6
+        self._piano_ui_hits.clear()
+        self._drum_ui_hits.clear()
+        fresh = self._make_default_ui_state(instrument)
+        fresh['chord'] = chord
+        if guitar_notes is not None:
+            fresh['guitar_notes'] = tuple(guitar_notes)
+        with self._ui_lock:
+            self._ui_state = fresh
+
+    def _update_instrument_telemetry(self, features: Features, events: list[Event], now: float) -> None:
+        """Actualiza el snapshot visual (cuerdas, teclas, tambores y acorde) a 60 Hz."""
+        if self._active_kind != 'modo_instrumento' or self._composer is None:
+            return
+        air = self._composer.air_mode
+        inst = air.instrument
+
+        if inst == 'guitar':
+            for i in range(6):
+                if air.last_string_hit[i] > self._last_guitar_hit_ts[i]:
+                    self._last_guitar_hit_ts[i] = air.last_string_hit[i]
+                    self._guitar_ui_hits[i] = now
+            # Tambien refleja notas NOTE_ON directas sobre las cuerdas
+            g_notes = tuple(getattr(air, 'guitar_notes', (40, 47, 52, 55, 59, 64)))
+            for ev in events:
+                if ev.kind == 0 and ev.limb == air.output_bus and ev.note in g_notes:
+                    idx = g_notes.index(ev.note)
+                    self._guitar_ui_hits[idx] = now
+            chord_label = getattr(air, 'current_chord_name', '--') or '--'
+            with self._ui_lock:
+                self._ui_state.update({
+                    'instrument': 'guitar',
+                    'tracked': bool(features.tracked),
+                    'chord': chord_label,
+                    'guitar_notes': g_notes,
+                    'guitar_string_hits': list(self._guitar_ui_hits),
+                    'guitar_electric': bool(getattr(air, 'electric', False)),
+                })
+            return
+
+        if inst == 'piano':
+            for ev in events:
+                if ev.kind == 0 and ev.limb == air.output_bus:
+                    self._piano_ui_hits[int(ev.note)] = now
+            # Mantiene encendidas las notas sostenidas actualmente en AirInstrumentMode
+            for note_midi in air.playing_notes:
+                self._piano_ui_hits[int(note_midi)] = now
+            # Apaga notas que ya terminaron hace > 0.55 s
+            expired = [
+                n for n, ts in self._piano_ui_hits.items()
+                if n not in air.playing_notes and (now - ts) > 0.55
+            ]
+            for n in expired:
+                del self._piano_ui_hits[n]
+
+            recent_notes = [n for n, ts in self._piano_ui_hits.items() if (now - ts) <= 0.45]
+            chord_label = detect_chord_name(recent_notes)
+            octaves = int(air.settings.piano_octaves)
+            base_midi = 60 - (octaves // 2) * 12
+            with self._ui_lock:
+                self._ui_state.update({
+                    'instrument': 'piano',
+                    'tracked': bool(features.tracked),
+                    'chord': chord_label,
+                    'piano_base_midi': base_midi,
+                    'piano_num_keys': octaves * 12 + 1,
+                    'piano_active_notes': dict(self._piano_ui_hits),
+                    'piano_sustain': bool(features.squat_depth >= 0.22),
+                })
+            return
+
+        # Bateria ('drums')
+        last_label = self._ui_state.get('drum_last_label', '--')
+        for ev in events:
+            if ev.kind == 0 and ev.limb == air.output_bus:
+                note_id = int(ev.note)
+                vel = max(0.35, min(1.0, float(ev.value)))
+                self._drum_ui_hits[note_id] = (now, vel)
+                if note_id in DRUM_NOTE_LABELS:
+                    last_label = DRUM_NOTE_LABELS[note_id]
+        expired = [n for n, (ts, _v) in self._drum_ui_hits.items() if (now - ts) > 0.55]
+        for n in expired:
+            del self._drum_ui_hits[n]
+        with self._ui_lock:
+            self._ui_state.update({
+                'instrument': 'drums',
+                'tracked': bool(features.tracked),
+                'chord': last_label,
+                'drum_hits': dict(self._drum_ui_hits),
+                'drum_last_label': last_label,
+                'drum_hihat_open': bool(getattr(air, 'hihat_open', False)),
+            })
+
     def start(self) -> None:
         if self.args.ui_only:
             print('[BACKEND] Modo --ui-only activo (solo interfaz visual, sin audio ni camara).', flush=True)
@@ -289,6 +485,10 @@ class CvDawGtkBackend:
 
     def send_command(self, tipo: str, payload: object) -> None:
         """Recibe comandos desde la interfaz GTK sin bloquear el hilo visual."""
+        if self.args.ui_only and tipo == 'modo_instrumento':
+            air_inst = INSTRUMENTO_AIR_MAP.get(str(payload or '').strip().lower(), 'guitar')
+            self._reset_ui_telemetry(air_inst, chord='Em' if air_inst == 'guitar' else '--')
+            return
         self._commands.put((tipo, payload))
 
     def notify_manual_personas(self, cantidad: int) -> None:
@@ -362,6 +562,11 @@ class CvDawGtkBackend:
             self._composer.air_mode.presets_dirty = True
             self._composer.air_mode.next_frame = None
             self._active_kind = 'modo_instrumento'
+            self._reset_ui_telemetry(
+                air_inst,
+                chord=getattr(self._composer.air_mode, 'current_chord_name', '--') if air_inst == 'guitar' else '--',
+                guitar_notes=getattr(self._composer.air_mode, 'guitar_notes', None),
+            )
             print(f'[BACKEND] MODO INSTRUMENTO activo -> air "{air_inst}" (UI: {payload})', flush=True)
             return
 
@@ -680,6 +885,7 @@ class CvDawGtkBackend:
                     f_events, ctrl = self._transform_events_and_controls(raw_events, raw_ctrl)
                     events.extend(f_events)
                     active_obj = self._composer
+                    self._update_instrument_telemetry(features, f_events, begin)
 
                 for ev in events:
                     bridge.send(ev)

@@ -14,6 +14,7 @@ from interfaz.backend import (
     INSTRUMENTO_AIR_MAP,
     _build_fiesta_roles,
     _build_limbs_config,
+    detect_chord_name,
     parse_ui_args,
 )
 
@@ -114,6 +115,63 @@ class InterfazBackendTests(unittest.TestCase):
         roles, buses = _build_fiesta_roles({1: 'CONGAS', 2: 'BATERIA', 3: 'PIANO', 4: 'GUITARRA'})
         self.assertEqual(roles, ['congas', 'drums', 'piano', 'guitar'])
         self.assertEqual(buses, {0, 1, 2, 3})
+
+    def test_detect_chord_name_identifies_triads_sevenths_and_notes(self):
+        self.assertEqual(detect_chord_name([]), '--')
+        self.assertEqual(detect_chord_name([60]), 'C4')
+        self.assertEqual(detect_chord_name([60, 64, 67]), 'C')
+        self.assertEqual(detect_chord_name([64, 67, 71]), 'Em')
+        self.assertEqual(detect_chord_name([62, 65, 69, 72]), 'Dm7')
+        self.assertEqual(detect_chord_name([67, 71, 74, 77]), 'G7')
+        self.assertEqual(detect_chord_name([52, 59]), 'E5')
+
+    def test_live_instrument_telemetry_snapshots(self):
+        backend = self._make_backend()
+
+        # Guitarra: registra cuerda tocada y acorde actual
+        backend.apply_command('modo_instrumento', 'guitarra')
+        g_notes = backend._composer.air_mode.guitar_notes
+        backend._update_instrument_telemetry(
+            Features(tracked=True),
+            [Event(backend._composer.air_mode.output_bus, 0, g_notes[2], 0.85, 100)],
+            now=10.0,
+        )
+        snap = backend.get_ui_snapshot()
+        self.assertEqual(snap['instrument'], 'guitar')
+        self.assertTrue(snap['tracked'])
+        self.assertEqual(snap['guitar_string_hits'][2], 10.0)
+        self.assertNotEqual(snap['chord'], '--')
+
+        # Piano: registra teclas activas y detecta acorde C
+        backend.apply_command('modo_instrumento', 'piano')
+        bus_p = backend._composer.air_mode.output_bus
+        backend._update_instrument_telemetry(
+            Features(tracked=True, squat_depth=0.35),
+            [
+                Event(bus_p, 0, 60, 0.8, 100),
+                Event(bus_p, 0, 64, 0.8, 100),
+                Event(bus_p, 0, 67, 0.8, 100),
+            ],
+            now=20.0,
+        )
+        snap = backend.get_ui_snapshot()
+        self.assertEqual(snap['instrument'], 'piano')
+        self.assertEqual(snap['chord'], 'C')
+        self.assertTrue(snap['piano_sustain'])
+        self.assertIn(60, snap['piano_active_notes'])
+
+        # Bateria: registra pieza golpeada (Tarola = 38)
+        backend.apply_command('modo_instrumento', 'bateria')
+        bus_d = backend._composer.air_mode.output_bus
+        backend._update_instrument_telemetry(
+            Features(tracked=True),
+            [Event(bus_d, 0, 38, 0.9, 100)],
+            now=30.0,
+        )
+        snap = backend.get_ui_snapshot()
+        self.assertEqual(snap['instrument'], 'drums')
+        self.assertEqual(snap['drum_last_label'], 'TAROLA')
+        self.assertIn(38, snap['drum_hits'])
 
 
 if __name__ == '__main__':

@@ -14,6 +14,7 @@ for _p in (REPO_ROOT, ASSETS_DIR):
         sys.path.insert(0, _p)
 
 from backend import CvDawGtkBackend, parse_ui_args
+from visualizers import InstrumentVisualizer
 
 # Cambia a False si tampoco quieres que se repitan instrumentos entre extremidades
 PERMITIR_REPETIR_EN_EXTREMIDADES = True
@@ -204,6 +205,8 @@ class CopilobaInterfazGtk(Gtk.Window):
         self.current_content = None
         self.pantalla_actual = "inicio"
         self._pixbuf_cache = {}
+        self._viz_widget = None
+        self._viz_timer_id = None
 
         # Estado FIESTA (1 a 4 personas detectadas por el modelo)
         self.num_personas_fiesta = 1
@@ -241,11 +244,28 @@ class CopilobaInterfazGtk(Gtk.Window):
     # CONEXION CON EL BACKEND / MODELO DE VISION
     # ==========================================
     def cerrar_backend(self):
+        self._detener_visualizador()
         if self._cerrado:
             return
         self._cerrado = True
         if self.backend is not None:
             self.backend.stop()
+
+    def _detener_visualizador(self):
+        if self._viz_timer_id is not None:
+            GLib.source_remove(self._viz_timer_id)
+            self._viz_timer_id = None
+        self._viz_widget = None
+
+    def _actualizar_visualizador(self):
+        if self._viz_widget is None:
+            self._viz_timer_id = None
+            return False
+        if self.backend is not None:
+            self._viz_widget.set_snapshot(self.backend.get_ui_snapshot())
+        else:
+            self._viz_widget.queue_draw()
+        return True
 
     def cerrar_aplicacion(self, *_args):
         self.cerrar_backend()
@@ -439,6 +459,36 @@ class CopilobaInterfazGtk(Gtk.Window):
         self.limpiar_contenido_actual()
         self.pantalla_actual = f"modo_{item['id']}"
         self.enviar_comando(tipo_comando, item["id"])
+
+        if tipo_comando == "modo_instrumento":
+            self.current_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.main_box.pack_start(self.current_content, True, True, 0)
+
+            header = self.crear_encabezado_con_regreso(
+                item["titulo_modo"], f"MODO {item['label']}",
+                on_back=regresar_a,
+                ancho_titulo=840, alto_titulo=175
+            )
+            self.current_content.pack_start(header, False, False, 0)
+            self.current_content.pack_start(Gtk.Box(), True, True, 0)
+
+            viz_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            viz_card.get_style_context().add_class("static-card")
+            viz_card.set_halign(Gtk.Align.CENTER)
+            viz_card.set_valign(Gtk.Align.CENTER)
+            viz_card.set_size_request(self.sx(980), self.sy(455))
+
+            self._viz_widget = InstrumentVisualizer(item["id"])
+            if self.backend is not None:
+                self._viz_widget.set_snapshot(self.backend.get_ui_snapshot())
+            viz_card.pack_start(self._viz_widget, True, True, 0)
+
+            self.current_content.pack_start(viz_card, False, False, 0)
+            self.current_content.pack_start(Gtk.Box(), True, True, 0)
+            self.current_content.show_all()
+
+            self._viz_timer_id = GLib.timeout_add(33, self._actualizar_visualizador)
+            return
 
         self.current_content = Gtk.Overlay()
         self.main_box.pack_start(self.current_content, True, True, 0)
@@ -867,6 +917,7 @@ class CopilobaInterfazGtk(Gtk.Window):
         return widget_image
 
     def limpiar_contenido_actual(self):
+        self._detener_visualizador()
         if self.current_content is not None:
             self.main_box.remove(self.current_content)
             self.current_content.destroy()
