@@ -334,7 +334,7 @@ struct Voice {
     static bool is_procedural_percussion(uint8_t n) noexcept {
         return n == 37 || n == 39 || n == 41 || n == 45 || n == 48
             || n == 49 || n == 51 || n == 56 || n == 60 || n == 61
-            || n == 62 || n == 64 || n == 83;
+            || n == 62 || n == 64 || n == 70 || n == 83;
     }
 
     void start(
@@ -394,7 +394,7 @@ struct Voice {
             mod_env = 0.0f;
             phase3 = 0.0f;
         } else if (is_drum_kit) {
-            if (n == 42 || n == 37) {
+            if (n == 42 || n == 37 || n == 70) {
                 envelope.configure(0.8f, 48.f, 0.02f, 42.f);
                 max_age = uint32_t(0.10f * sample_rate);
             } else if (n == 46 || n == 39 || n == 56 || n == 64) {
@@ -741,6 +741,12 @@ struct Voice {
                 if (phase >= 1.f) phase -= 1.f;
                 phase2 += (f_chime * 2.0f) / float(sample_rate);
                 if (phase2 >= 1.f) phase2 -= 1.f;
+            } else if (proc_perc == 70) {
+                // Maraca seeds resonate as short bursts of filtered noise.
+                mod_env += 0.19f * (w1 - mod_env);
+                const float grains = (age < 240 || (age >= 420 && age < 720)) ? 1.f : 0.42f;
+                const float shake = (w1 - mod_env) * grains * env * gain * 0.42f;
+                out = {shake, shake};
             } else if (proc_perc == 83) {
                 // Christmas Sleigh Jingle Bells ("ching-a-ling" double-shake metallic cluster!)
                 float shake = std::exp(-34.f * t) + ((t >= 0.055f) ? 0.68f * std::exp(-26.f * (t - 0.055f)) : 0.f);

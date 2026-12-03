@@ -212,3 +212,21 @@ acepta la pose de STAI y conserva los ajustes `--period`, `--periods`,
 `--audio-cpu`, `--fifo-priority` y `--mlock` para calificación de audio.
 `composer.app` conserva `--period-frames` y `--alsa-periods`.
 La profundidad y las manos quedan fuera de la cinemática musical de remezcla.
+
+### Ensamble de cámara
+
+Cada músico recibe un número y un instrumento. El valor inicial es cuatro personas. Con `--ensemble-players 8` se habilitan ocho puestos. Al entrar juntos, el orden inicial de izquierda a derecha en la vista espejo es guitarra, batería, maracas, bajo, piano, congas, cencerro y cascabeles. Pulsa el número del puesto y luego **I** para recorrer los instrumentos. Si el instrumento elegido ya tiene músico, los dos intercambian su instrumento.
+
+- **Guitarra y bajo.** Elige el acorde con la altura de la mano izquierda y rasguea con la derecha.
+- **Batería y congas.** Golpea hacia abajo. Cada mano y altura selecciona un parche o plato.
+- **Maracas y cascabeles.** Sacude las manos horizontal o verticalmente.
+- **Piano.** Golpea hacia abajo con cualquiera de las manos. Su posición lateral elige la tecla dentro de la escala.
+- **Cencerro.** Marca el ritmo con golpes descendentes.
+
+El seguimiento predice el desplazamiento del torso y reserva el puesto durante 0.85 s de oclusión. Un cruce prolongado puede intercambiar identidades. La cámara y el modo vídeo usan MediaPipe multipose. El modo de una persona sigue disponible con MoveNet en STM32.
+
+```bash
+.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-players 8 --launch-engine
+```
+
+Para guardar la mezcla estéreo, añade `--live-record artifacts/ensayo.wav`. Usa un nombre distinto por sesión. **Q** finaliza la grabación. Para ensayar el audio sin cámara, usa `--mode mock --seconds 10` con el mismo modo de juego.

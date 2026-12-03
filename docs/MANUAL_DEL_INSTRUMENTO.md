@@ -10,6 +10,9 @@ Agrega `--launch-engine` cuando quieras que Python inicie el motor.
 - `--play-mode air` acepta `--air-instrument guitar`, `piano` o `drums`.
   Pulsa **M** para cambiar de modo, **I** para cambiar instrumento o rig y
   **J** para activar o apagar las campanas navideñas.
+- `--play-mode ensemble` usa MediaPipe para seguir hasta ocho personas.
+  Configura los puestos con `--ensemble-players`. Pulsa un número y luego
+  **I** para cambiar el instrumento del puesto.
 - Agrega `--dtw-dir datasets/moves` para reconocer movimientos a partir de
   ejemplos grabados y cargar sus perfiles de sonido.
 

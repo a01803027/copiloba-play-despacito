@@ -3,8 +3,9 @@
 | Parámetro | Efecto |
 | --- | --- |
 | `--mode mock`, `--no-window` | Señal sintética y ejecución sin ventana. |
-| `--play-mode band/limbs/air` | Cambia cómo el cuerpo controla el instrumento en `composer.app`. |
+| `--play-mode band/limbs/air/ensemble` | Cambia cómo el cuerpo controla el instrumento en `composer.app`. |
 | `--air-instrument`, `--limb-presets`, `--christmas` | Elige instrumento, asigna presets a extremidades o activa campanas. |
+| `--ensemble-players`, `--live-record` | Configura de 1 a 8 puestos o guarda la mezcla WAV en una sesión con `--launch-engine`. |
 | `--dtw-dir`, `--tcn-model` | Usa un directorio de ejemplos DTW o carga pesos TCN exportados. |
 | `--pose-backend`, `--npu-model` | Selecciona el backend de visión y el modelo de pose para la ruta STAI o TFLite. |
 | `--alsa-device`, `--period-frames`, `--alsa-periods` | Configura PCM y geometría en `composer.app` sobre Linux. |

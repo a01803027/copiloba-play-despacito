@@ -45,6 +45,7 @@ class PoseTracker:
         presence_confidence: float = 0.5,
         tracking_confidence: float = 0.5,
         inference_width: int = 320,
+        num_poses: int = 1,
     ):
         import mediapipe as mp
         from mediapipe.tasks import python as mp_python
@@ -59,7 +60,7 @@ class PoseTracker:
         options = vision.PoseLandmarkerOptions(
             base_options=mp_python.BaseOptions(model_asset_path=str(self.model_path)),
             running_mode=vision.RunningMode.VIDEO,
-            num_poses=1,
+            num_poses=num_poses,
             min_pose_detection_confidence=detection_confidence,
             min_pose_presence_confidence=presence_confidence,
             min_tracking_confidence=tracking_confidence,
@@ -73,6 +74,11 @@ class PoseTracker:
 
     def process(self, image_bgr, timestamp_s: float) -> Optional[list[tuple[float, float, float, float]]]:
         """Run pose estimation on a BGR OpenCV frame and return 33 (x, y, z, visibility) points."""
+        poses = self.process_all(image_bgr, timestamp_s)
+        return poses[0] if poses else None
+
+    def process_all(self, image_bgr, timestamp_s: float):
+        """Return all complete poses from one inference call."""
         import cv2
 
         src = image_bgr
@@ -82,9 +88,14 @@ class PoseTracker:
             new_h = max(1, int(round(h * (new_w / float(w)))))
             src = cv2.resize(image_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
 
-        return self.process_rgb(cv2.cvtColor(src, cv2.COLOR_BGR2RGB), timestamp_s)
+        return self._process_all_rgb(cv2.cvtColor(src, cv2.COLOR_BGR2RGB), timestamp_s)
 
     def process_rgb(self, rgb, timestamp_s: float):
+        """Return the first complete pose for the RGB perception adapter."""
+        poses = self._process_all_rgb(rgb, timestamp_s)
+        return poses[0] if poses else None
+
+    def _process_all_rgb(self, rgb, timestamp_s: float):
         mp_image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
         ts_ms = int(timestamp_s * 1000)
         if ts_ms <= self._last_ts_ms:
@@ -92,19 +103,11 @@ class PoseTracker:
         self._last_ts_ms = ts_ms
 
         result = self._landmarker.detect_for_video(mp_image, ts_ms)
-        if not result.pose_landmarks:
-            return None
-        landmarks = result.pose_landmarks[0]
-        if len(landmarks) != 33:
-            return None
         return [
-            (
-                float(lm.x),
-                float(lm.y),
-                float(lm.z),
-                float(lm.visibility if lm.visibility is not None else 1.0),
-            )
-            for lm in landmarks
+            [(float(lm.x), float(lm.y), float(lm.z),
+              float(lm.visibility if lm.visibility is not None else 1.0))
+             for lm in landmarks]
+            for landmarks in result.pose_landmarks if len(landmarks) == 33
         ]
 
     def draw(

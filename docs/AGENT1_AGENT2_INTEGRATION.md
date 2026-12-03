@@ -74,3 +74,25 @@ negociación ALSA, xruns y latencia en la STM32MP257F-DK. La compilación
 macOS y las pruebas de WAV se hicieron sin medir salida física.
 Consulta [MAC_SETUP.md](../MAC_SETUP.md) para repetir el mock y
 [STM32_SETUP.md](../STM32_SETUP.md) para inventariar y calificar la placa.
+
+## Cierre en main
+
+Se incorporó el modo ensamble de hasta ocho músicos, el seguimiento de
+puestos en cámara y vídeo, la grabación WAV en vivo y la percusión de
+maracas (MIDI 70) en el mismo motor. Se resolvieron dos conflictos adicionales
+en `composer/app.py` y `docs/CAPABILITIES.md`. El bucle unificado conserva
+la calibración de pose individual, la interfaz RGB de percepción y las
+opciones del ensamble.
+
+Se respetaron las cinco eliminaciones intencionales de `body_roll_front`.
+Se añadieron 15 ejemplos de `quadradinho` y 10 de `idle`, con sus marcas
+de tiempo, etiquetas y características. El archivo [TEST_RESULTS.json](TEST_RESULTS.json)
+registra pruebas históricas de `tuve-un-sueno`.
+
+La validación de cierre en macOS obtuvo 98 pruebas Python aprobadas y una
+omitida por falta de `brazo.mp4`. Pasaron las siete pruebas CTest con
+`/cv_daw_shm` y los cuatro modos en mock con WAV estéreo a 48 kHz.
+El ensamble de ocho puestos emitió 144 notas en tres segundos de señal
+sintética. MediaPipe entregó poses de 33 puntos en 30 cuadros de `brazo2.mp4`
+por cada entrada BGR y RGB. La calificación física y el SDK de OpenSTLinux
+siguen pendientes.

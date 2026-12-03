@@ -78,9 +78,9 @@ class LatestCamera:
 class AsyncPoseWorker:
     """Runs PoseLandmarker on a dedicated thread so the 60 Hz musical clock never stalls."""
 
-    def __init__(self, capture, pose_detector):
+    def __init__(self, capture, pose_detector, *, multiple=False):
         self._capture = capture
-        self._pose = pose_detector
+        self._process = pose_detector.process_all if multiple else pose_detector.process
         self._lock = threading.Lock()
         self._latest = None
         self._seq = 0
@@ -93,7 +93,7 @@ class AsyncPoseWorker:
         while not self._stop.is_set():
             try:
                 timestamp, image = self._capture.get()
-                points = self._pose.process(image, timestamp)
+                points = self._process(image, timestamp)
             except Exception as exc:
                 if not self._stop.is_set():
                     with self._lock:

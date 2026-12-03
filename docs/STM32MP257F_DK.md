@@ -229,3 +229,4 @@ sh tools/run-stm32.sh --pose-backend stai-npu --npu-model /ruta/al/modelo.nb --d
 Consulta [STM32_SETUP.md](../STM32_SETUP.md) para inventariar el PCM, probar ALSA
 y revisar la geometría y los xruns. El entorno macOS solo probó el backend
 mediante datos simulados.
+El modo `ensemble` con cámara o vídeo requiere MediaPipe multipose. MoveNet y YOLOv8-Pose mediante el adaptador STAI se usan con los modos individuales.

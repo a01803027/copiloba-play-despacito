@@ -11,10 +11,12 @@ import sys
 import time
 from .cameras import resolve_camera
 from .diagnose import write_report
-from .features import FeatureExtractor, mock_features
+from .features import FeatureExtractor, Features, mock_features
 from .ipc import Bridge
 from .modes import AIR_INSTRUMENTS, EXTENDED_STYLE_ORDER, PLAY_MODES, PerformanceController
+from .modes.ensemble import Ensemble
 from .moves import CANONICAL_JOINTS
+from .tracker import PoseTracker
 from .recorder import SessionRecorder
 from .ui import draw_hud, handle_window_key
 from .vision import AsyncPoseWorker, LatestCamera, create_pose_backend
@@ -118,8 +120,10 @@ def _build_parser():
     p.add_argument('--mode', choices=('mock', 'camera', 'video'), default='camera')
     p.add_argument('--genre', '--style', dest='genre', choices=EXTENDED_STYLE_ORDER, default='house',
                    help='Estilo inicial (1-8 o N/P en vivo; incluye unplugged y funk_band)')
-    p.add_argument('--play-mode', choices=PLAY_MODES, default='band',
-                   help='Modo de juego: band (banda cuerpo completo), limbs (instrumento por extremidad), air (Air Guitar/Piano/Drums)')
+    p.add_argument('--play-mode', choices=(*PLAY_MODES, 'ensemble'), default='band',
+                   help='Modo de juego: band (banda cuerpo completo), limbs (instrumento por extremidad), air (Air Guitar/Piano/Drums), ensemble (hasta ocho personas)')
+    p.add_argument('--ensemble-players', type=int, choices=range(1, 9), default=4,
+                   help='Número máximo de personas en ensamble (1-8, por defecto 4)')
     p.add_argument('--limb-presets', default=None,
                    help='Instrumentos L_ARM,R_ARM,L_LEG,R_LEG para --play-mode limbs (ej. piano,electric_guitar,electric_bass,drums)')
     p.add_argument('--air-instrument', choices=AIR_INSTRUMENTS, default='guitar',
@@ -135,8 +139,8 @@ def _build_parser():
                    help='Ruta al modelo MoveNet INT8 (.nb/.tflite) para STM32 NPU o TFLite')
     p.add_argument('--pose-model', choices=('lite', 'full'), default='lite',
                    help='Modelo MediaPipe Pose (.task) — lite (30-60 FPS) por defecto')
-    p.add_argument('--inference-width', type=int, default=320,
-                   help='Ancho de entrada para inferencia Pose (320px = máxima velocidad, 0 = nativo)')
+    p.add_argument('--inference-width', type=int, default=None,
+                   help='Ancho de entrada para inferencia Pose (320px individual, 640px ensamble, 0 = nativo)')
     p.add_argument('--tcn-model', type=Path, default=None,
                    help='Modelo Tier 2 pure-NumPy TCN (.npz) opcional (auto-carga models/dance_tcn.npz si existe)')
     p.add_argument('--dtw-dir', type=Path, default=None,
@@ -157,6 +161,7 @@ def _build_parser():
     p.add_argument('--library', default=str(build_dir / f'libcv_daw_ipc.{suffix}'))
     p.add_argument('--offline-audio', action='store_true', help='Prueba sin dispositivo de audio')
     p.add_argument('--record', help='WAV offline con IPC y compositor Python')
+    p.add_argument('--live-record', metavar='ARCHIVO.wav', help='Guarda la mezcla en WAV mientras tocas')
     p.add_argument('--diagnose', nargs='?', const=15.0, type=float, default=None,
                    help='Graba sesión de diagnóstico en vivo (WAV + JSONL + reporte .md)')
     p.add_argument('--diagnose-dir', type=Path, default=ROOT / 'artifacts')
@@ -179,7 +184,13 @@ def _build_parser():
 def main():
     parser = _build_parser()
     args = parser.parse_args()
-    args.live_record = None
+    multiplayer = args.play_mode == 'ensemble'
+    if multiplayer and args.mode != 'mock' and args.pose_backend not in ('auto', 'mediapipe'):
+        parser.error('ensemble requiere MediaPipe para detectar varias personas')
+    if args.inference_width is None:
+        args.inference_width = 640 if multiplayer else 320
+    if args.live_record and (not args.launch_engine or args.offline_audio or args.diagnose is not None or args.record):
+        parser.error('--live-record requiere --launch-engine en vivo y una sola ruta de grabación')
     diag_jsonl = diag_wav = None
 
     if args.diagnose is not None:
@@ -220,12 +231,13 @@ def main():
         args.seed,
         genre=args.genre,
         tempo_lock=args.tempo_lock,
-        play_mode=args.play_mode,
+        play_mode='band' if multiplayer else args.play_mode,
         limb_presets=args.limb_presets,
         air_instrument=args.air_instrument,
         christmas=args.christmas,
     )
-    extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir)
+    ensemble = Ensemble(composer.band.profile, composer.bpm, args.ensemble_players) if multiplayer else None
+    extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir) if not ensemble else None
     flash_state = {'move': ('', 0.0)}
     report: dict = {}
 
@@ -240,12 +252,15 @@ def main():
         if args.mode != 'mock':
             import cv2
 
-            detector = create_pose_backend(
-                args.pose_backend,
-                pose_model=args.pose_model,
-                inference_width=args.inference_width,
-                npu_model=args.npu_model,
-            )
+            if ensemble:
+                detector = PoseTracker(args.pose_model, inference_width=args.inference_width, num_poses=args.ensemble_players)
+            else:
+                detector = create_pose_backend(
+                    args.pose_backend,
+                    pose_model=args.pose_model,
+                    inference_width=args.inference_width,
+                    npu_model=args.npu_model,
+                )
             if args.mode == 'camera':
                 if args.gstreamer:
                     print(f'Cámara GStreamer: {args.gstreamer}', flush=True)
@@ -254,7 +269,7 @@ def main():
                     camera_index, camera_name = resolve_camera(args.camera)
                     print(f'Cámara: {camera_name} — índice OpenCV {camera_index}', flush=True)
                     capture = LatestCamera(cv2, camera_index)
-                pose_worker = AsyncPoseWorker(capture, detector)
+                pose_worker = AsyncPoseWorker(capture, detector, multiple=multiplayer)
             else:
                 capture = cv2.VideoCapture(str(args.video))
                 if not capture.isOpened():
@@ -288,14 +303,17 @@ def main():
         if cv2 and not args.no_window:
             cv2.namedWindow('CV-DAW Studio', cv2.WINDOW_NORMAL)
             cv2.resizeWindow('CV-DAW Studio', 960, 720)
-        print(
-            f'[{composer.mode_badge}] {composer.preset} ({composer.bpm:.0f} BPM) — '
-            f'[1-8] estilo, [M] modo (Band/Limbs/Air), [I] instrumento/rig, [Z/X/C/V] extremidad, [J] Xmas, [q] salir.',
-            flush=True,
-        )
+        if ensemble:
+            print(f'[ENSEMBLE] Hasta {len(ensemble.players)} personas. [1-8] puesto, [I] instrumento, [Q] salir.', flush=True)
+        else:
+            print(
+                f'[{composer.mode_badge}] {composer.preset} ({composer.bpm:.0f} BPM) — '
+                f'[1-8] estilo, [M] modo (Band/Limbs/Air), [I] instrumento/rig, [Z/X/C/V] extremidad, [J] Xmas, [q] salir.',
+                flush=True,
+            )
 
         last_pose_seq = 0
-        last_features = extractor.missing()
+        last_features = Features(tracked=False) if ensemble else extractor.missing()
         last_points = None
 
         while not args.seconds or time.monotonic() - started < args.seconds:
@@ -307,71 +325,64 @@ def main():
             is_new_pose = False
 
             if args.mode == 'mock':
-                features = mock_features(elapsed)
+                features = ensemble.demo(elapsed) if ensemble else mock_features(elapsed)
                 is_new_pose = True
-            elif args.mode == 'camera':
-                polled = pose_worker.poll(last_pose_seq)
-                if polled is not None:
-                    last_pose_seq, timestamp, image, points = polled
-                    last_points = points
+            else:
+                if args.mode == 'camera':
+                    packet = pose_worker.poll(last_pose_seq)
+                    if packet is not None:
+                        last_pose_seq, timestamp, image, points = packet
+                        is_new_pose = True
+                else:
+                    ok, image = capture.read()
+                    if not ok:
+                        break
+                    timestamp = time.monotonic()
+                    points = detector.process_all(image, timestamp) if ensemble else detector.process(image, timestamp)
                     is_new_pose = True
-                    needed = (11, 12, 23, 24)
-                    if points and all(points[i][3] > 0.5 for i in needed) and any(points[i][3] > 0.5 for i in (15, 16)):
-                        features = extractor.update(
-                            points, timestamp, image.shape[0] / image.shape[1],
-                            bpm_range=composer.bpm_sync_range(),
-                        )
-                        features = composer.calibrate_features(features, points, timestamp)
+
+                if is_new_pose:
+                    aspect = image.shape[0] / image.shape[1]
+                    if ensemble:
+                        features = ensemble.observe(points, timestamp, aspect)
+                        last_points = points[0] if points else None
                     else:
-                        features = extractor.missing(timestamp)
-                        composer.calibrate_features(features, None, timestamp)
+                        last_points = points
+                        torso_visible = points and all(points[i][3] > 0.5 for i in (11, 12, 23, 24))
+                        if torso_visible and any(points[i][3] > 0.5 for i in (15, 16)):
+                            features = extractor.update(
+                                points, timestamp, aspect, bpm_range=composer.bpm_sync_range(),
+                            )
+                            features = composer.calibrate_features(features, points, timestamp)
+                        else:
+                            features = extractor.missing(timestamp)
+                            composer.calibrate_features(features, None, timestamp)
+                        if features.moves and features.active_move_label:
+                            flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
                     last_features = features
-                    if features.moves and features.active_move_label:
-                        flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
                     if not args.no_window:
-                        name_to_idx = {name: idx for idx, name in CANONICAL_JOINTS}
-                        glitch_idxs = {name_to_idx[g] for g in features.glitch_joints if g in name_to_idx}
-                        detector.draw(image, points, glitch_indices=glitch_idxs)
-                        display = cv2.flip(image, 1) if not args.no_mirror else image
-                        draw_hud(cv2, display, features, composer, flash_state, rec_label)
+                        mirror = args.mode == 'camera' and not args.no_mirror
+                        if ensemble:
+                            display = ensemble.draw(cv2, detector, image, mirror)
+                        else:
+                            glitch_idxs = {idx for idx, name in CANONICAL_JOINTS if name in features.glitch_joints}
+                            detector.draw(image, points, glitch_indices=glitch_idxs)
+                            display = cv2.flip(image, 1) if mirror else image
+                            draw_hud(cv2, display, features, composer, flash_state, rec_label)
                         cv2.imshow('CV-DAW Studio', display)
                 else:
                     features = _clear_one_shots(last_features)
                 if not args.no_window:
-                    if handle_window_key(cv2.waitKey(1) & 0xFF, composer):
-                        break
-            else:
-                ok, image = capture.read()
-                if not ok:
-                    break
-                timestamp = time.monotonic()
-                points = detector.process(image, timestamp)
-                last_points = points
-                is_new_pose = True
-                needed = (11, 12, 23, 24)
-                if points and all(points[i][3] > 0.5 for i in needed) and any(points[i][3] > 0.5 for i in (15, 16)):
-                    features = extractor.update(
-                        points, timestamp, image.shape[0] / image.shape[1],
-                        bpm_range=composer.bpm_sync_range(),
-                    )
-                    features = composer.calibrate_features(features, points, timestamp)
-                else:
-                    features = extractor.missing(timestamp)
-                    composer.calibrate_features(features, None, timestamp)
-                if features.moves and features.active_move_label:
-                    flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
-                if not args.no_window:
-                    detector.draw(image, points)
-                    draw_hud(cv2, image, features, composer, flash_state, rec_label)
-                    cv2.imshow('CV-DAW Studio', image)
-                    if handle_window_key(cv2.waitKey(1) & 0xFF, composer):
+                    key = cv2.waitKey(1) & 0xFF
+                    quit_requested = ensemble.handle_key(key) if ensemble else handle_window_key(key, composer)
+                    if quit_requested:
                         break
 
             frame = bridge.metric(0)
-            events = composer.update(features, frame, elapsed)
+            events = ensemble.events(frame) if ensemble else composer.update(features, frame, elapsed)
             if shirt is not None:
                 shirt.update(features, composer)
-            ctrl = composer.controls(features)
+            ctrl = ensemble.controls() if ensemble else composer.controls(features)
             bridge.controls(ctrl)
             for event in events:
                 bridge.send(event)
