@@ -137,6 +137,59 @@ def draw_shared_skeleton(
     return image_bgr
 
 
+def _parse_image_input_shape(in_shape: Sequence[int]) -> tuple[int, int, str]:
+    """Extract `(in_h, in_w, layout)` across NHWC `(1, H, W, 3)`, NCHW `(1, 3, H, W)`, and 3D shapes."""
+    dims = [int(d) for d in in_shape]
+    if len(dims) == 4:
+        if dims[3] == 3:
+            return dims[1], dims[2], 'NHWC'
+        if dims[1] == 3:
+            return dims[2], dims[3], 'NCHW'
+        return dims[1], dims[2], 'NHWC'
+    if len(dims) == 3:
+        if dims[2] == 3:
+            return dims[0], dims[1], 'HWC'
+        if dims[0] == 3:
+            return dims[1], dims[2], 'CHW'
+    return 192, 192, 'NHWC'
+
+
+def _quantize_rgb_tensor(
+    arr: np.ndarray,
+    dtype: np.dtype,
+    quant_scale: float = 0.0,
+    quant_zp: int = 0,
+    *,
+    normalize_float_01: bool = False,
+) -> np.ndarray:
+    """Convert uint8 RGB tensor into model's target dtype (`uint8`, `int8`, or `float32`) cleanly."""
+    if dtype == np.uint8:
+        if quant_scale > 0.0 and (abs(quant_scale - (1.0 / 255.0)) > 0.01 or quant_zp != 0):
+            norm = arr.astype(np.float32) / 255.0 if quant_scale < 0.1 else arr.astype(np.float32)
+            return np.ascontiguousarray(np.clip(np.round(norm / quant_scale + quant_zp), 0, 255).astype(np.uint8))
+        return np.ascontiguousarray(arr.astype(np.uint8))
+    if dtype == np.int8:
+        if quant_scale > 0.0:
+            norm = arr.astype(np.float32) / 255.0 if quant_scale < 0.1 else arr.astype(np.float32)
+            q = np.round(norm / quant_scale + quant_zp)
+            return np.ascontiguousarray(np.clip(q, -128, 127).astype(np.int8))
+        return np.ascontiguousarray((arr.astype(np.int16) - 128).astype(np.int8))
+    out_f = arr.astype(np.float32)
+    if normalize_float_01:
+        out_f = out_f / 255.0
+    return np.ascontiguousarray(out_f)
+
+
+def _format_rgb_layout(rgb: np.ndarray, layout: str) -> np.ndarray:
+    if layout == 'NCHW':
+        return np.expand_dims(np.transpose(rgb, (2, 0, 1)), axis=0)
+    if layout == 'CHW':
+        return np.transpose(rgb, (2, 0, 1))
+    if layout == 'HWC':
+        return rgb
+    return np.expand_dims(rgb, axis=0)
+
+
 def _preprocess_movenet_input(
     image_bgr,
     in_h: int,
@@ -144,30 +197,97 @@ def _preprocess_movenet_input(
     dtype: np.dtype,
     quant_scale: float = 0.0,
     quant_zp: int = 0,
+    layout: str = 'NHWC',
 ) -> np.ndarray:
     """Resize BGR image to RGB `(1, in_h, in_w, 3)` matching MoveNet's expected dtype & quantization."""
     import cv2
 
     resized = cv2.resize(image_bgr, (in_w, in_h), interpolation=cv2.INTER_LINEAR)
     rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-    arr = np.expand_dims(rgb, axis=0)
-    if dtype == np.uint8:
-        return arr.astype(np.uint8)
-    if dtype == np.int8:
-        if quant_scale > 0.0:
-            q = np.round(arr.astype(np.float32) / 255.0 / quant_scale + quant_zp)
-            return np.clip(q, -128, 127).astype(np.int8)
-        return (arr.astype(np.int16) - 128).astype(np.int8)
-    return arr.astype(np.float32)
+    arr = _format_rgb_layout(rgb, layout)
+    return _quantize_rgb_tensor(arr, dtype, quant_scale, quant_zp, normalize_float_01=False)
+
+
+def _preprocess_yolov8_pose_input(
+    image_bgr,
+    in_h: int,
+    in_w: int,
+    dtype: np.dtype,
+    quant_scale: float = 0.0,
+    quant_zp: int = 0,
+    layout: str = 'NHWC',
+) -> tuple[np.ndarray, tuple[int, int, int, int]]:
+    """Aspect-preserving letterbox resize for YOLOv8-Pose (`256x256` / `640x640` NPU `.nb` or `.tflite`).
+
+    Preserves natural body proportions from 4:3 (`640x480`) and 16:9 (`1920x1080` Logitech C920)
+    webcams using standard `(114, 114, 114)` padding, returning `(input_tensor, (pad_l, pad_t, new_w, new_h))`.
+    """
+    import cv2
+
+    src_h, src_w = image_bgr.shape[:2]
+    scale = min(in_w / max(src_w, 1), in_h / max(src_h, 1))
+    new_w = max(1, int(round(src_w * scale)))
+    new_h = max(1, int(round(src_h * scale)))
+    pad_left = (in_w - new_w) // 2
+    pad_top = (in_h - new_h) // 2
+    pad_right = in_w - new_w - pad_left
+    pad_bottom = in_h - new_h - pad_top
+
+    resized = cv2.resize(image_bgr, (new_w, new_h), interpolation=cv2.INTER_LINEAR)
+    if pad_top or pad_bottom or pad_left or pad_right:
+        padded = cv2.copyMakeBorder(
+            resized,
+            pad_top,
+            pad_bottom,
+            pad_left,
+            pad_right,
+            cv2.BORDER_CONSTANT,
+            value=(114, 114, 114),
+        )
+    else:
+        padded = resized
+    rgb = cv2.cvtColor(padded, cv2.COLOR_BGR2RGB)
+    arr = _format_rgb_layout(rgb, layout)
+    inp = _quantize_rgb_tensor(arr, dtype, quant_scale, quant_zp, normalize_float_01=True)
+    return inp, (pad_left, pad_top, new_w, new_h)
 
 
 def _extract_quant_params(info: Any) -> tuple[float, int]:
-    """Read `(scale, zero_point)` safely across STAI MPU (`get_qparams`) and TFLite tensor dicts."""
+    """Read `(scale, zero_point)` safely across STAI MPU (`static_affine` / `qparams`) and TFLite dicts."""
+    def _to_pair(obj: Any) -> tuple[float, int] | None:
+        if obj is None:
+            return None
+        s_raw = getattr(obj, 'scale', None)
+        z_raw = getattr(obj, 'zero_point', None)
+        if s_raw is None and hasattr(obj, 'scales'):
+            s_raw = getattr(obj, 'scales', None)
+        if z_raw is None and hasattr(obj, 'zero_points'):
+            z_raw = getattr(obj, 'zero_points', None)
+        if s_raw is None:
+            return None
+        s_arr = np.asarray(s_raw, dtype=np.float64).reshape(-1)
+        if s_arr.size == 0:
+            return None
+        scale = float(s_arr[0])
+        zp = 0
+        if z_raw is not None:
+            z_arr = np.asarray(z_raw).reshape(-1)
+            if z_arr.size > 0:
+                zp = int(round(float(z_arr[0])))
+        return scale, zp
+
     if hasattr(info, 'get_qparams'):
         qp = info.get_qparams()
-        scale = float(getattr(qp, 'scale', 0.0) or 0.0)
-        zp = int(getattr(qp, 'zero_point', 0) or 0)
-        return scale, zp
+        # STAI MPU C++/Python bindings store static affine params under `qp.static_affine.{scale,zero_point}`.
+        pair = _to_pair(getattr(qp, 'static_affine', None))
+        if pair is not None and pair[0] > 0.0:
+            return pair
+        pair = _to_pair(qp)
+        if pair is not None:
+            return pair
+    pair = _to_pair(info)
+    if pair is not None and pair[0] > 0.0:
+        return pair
     if isinstance(info, dict):
         qp = info.get('quantization', (0.0, 0))
         if isinstance(qp, (list, tuple)) and len(qp) >= 2:
@@ -188,8 +308,182 @@ def _decode_movenet_output(raw: np.ndarray, out_scale: float = 0.0, out_zp: int 
     return arr
 
 
+def _nms_xywh(boxes_xywh: np.ndarray, scores: np.ndarray, iou_thresh: float = 0.45) -> list[int]:
+    """Fast pure-NumPy greedy NMS on `(M, 4)` center-`(cx, cy, w, h)` bounding boxes."""
+    if boxes_xywh.shape[0] == 0:
+        return []
+    x1 = boxes_xywh[:, 0] - 0.5 * boxes_xywh[:, 2]
+    y1 = boxes_xywh[:, 1] - 0.5 * boxes_xywh[:, 3]
+    x2 = boxes_xywh[:, 0] + 0.5 * boxes_xywh[:, 2]
+    y2 = boxes_xywh[:, 1] + 0.5 * boxes_xywh[:, 3]
+    areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+    order = np.argsort(scores)[::-1]
+    keep: list[int] = []
+    while order.size > 0:
+        i = int(order[0])
+        keep.append(i)
+        if order.size == 1:
+            break
+        rest = order[1:]
+        xx1 = np.maximum(x1[i], x1[rest])
+        yy1 = np.maximum(y1[i], y1[rest])
+        xx2 = np.minimum(x2[i], x2[rest])
+        yy2 = np.minimum(y2[i], y2[rest])
+        inter = np.maximum(0.0, xx2 - xx1) * np.maximum(0.0, yy2 - yy1)
+        union = areas[i] + areas[rest] - inter + 1e-6
+        order = rest[(inter / union) <= iou_thresh]
+    return keep
+
+
+def _yolov8_oob_fraction(mat: np.ndarray) -> float:
+    """Fraction of `person_conf` and `kp_conf` entries outside valid `[0, 1]` sigmoid bounds."""
+    p_conf = mat[4]
+    kp_conf = mat[7::3]
+    oob_p = float(np.mean((p_conf < -0.08) | (p_conf > 1.08)))
+    oob_kp = float(np.mean((kp_conf < -0.08) | (kp_conf > 1.08)))
+    return 0.5 * (oob_p + oob_kp)
+
+
+def _yolov8_grid_roughness(mat: np.ndarray) -> float:
+    """Measure step roughness along `cx` and `cy` anchor rows (true layout is smooth across grid cells)."""
+    span = min(256, mat.shape[1])
+    if span < 4:
+        return 0.0
+    return float(np.mean(np.abs(np.diff(mat[0, :span])))) + float(np.mean(np.abs(np.diff(mat[1, :span]))))
+
+
+def _resolve_yolov8_pose_matrix(arr_f32: np.ndarray, out_shape: Sequence[int] | None = None) -> np.ndarray:
+    """Resolve raw YOLOv8-Pose output (`75264 = 56x1344`, `56x8400`, etc.) into `(56, N)` channel-first layout."""
+    n_anchors = arr_f32.size // 56
+    sq = np.squeeze(arr_f32)
+    hint: str | None = None
+    if sq.ndim == 2:
+        if sq.shape == (56, n_anchors):
+            hint = 'ch_first'
+        elif sq.shape == (n_anchors, 56):
+            hint = 'anchor_first'
+    if hint is None and out_shape:
+        dims = [int(d) for d in out_shape if int(d) != 1]
+        if len(dims) == 2:
+            if dims[0] == 56 and dims[1] == n_anchors:
+                hint = 'ch_first'
+            elif dims[0] == n_anchors and dims[1] == 56:
+                hint = 'anchor_first'
+
+    if n_anchors == 56:
+        return sq if hint != 'anchor_first' else sq.T
+
+    flat = arr_f32.reshape(-1)
+    mat_ch = flat.reshape(56, n_anchors)
+    mat_an = flat.reshape(n_anchors, 56).T
+    oob_ch = _yolov8_oob_fraction(mat_ch)
+    oob_an = _yolov8_oob_fraction(mat_an)
+    rough_ch = _yolov8_grid_roughness(mat_ch)
+    rough_an = _yolov8_grid_roughness(mat_an)
+
+    if hint == 'ch_first':
+        if oob_an < 0.02 and (oob_ch > 0.05 or rough_an * 3.0 < rough_ch):
+            return mat_an
+        return mat_ch
+    if hint == 'anchor_first':
+        if oob_ch < 0.02 and (oob_an > 0.05 or rough_ch * 3.0 < rough_an):
+            return mat_ch
+        return mat_an
+
+    score_ch = oob_ch * 20.0 + rough_ch
+    score_an = oob_an * 20.0 + rough_an
+    return mat_ch if score_ch <= score_an else mat_an
+
+
+def _decode_yolov8_pose_output(
+    raw: np.ndarray,
+    *,
+    in_h: int,
+    in_w: int,
+    letterbox: tuple[int, int, int, int] | None = None,
+    out_shape: Sequence[int] | None = None,
+    out_scale: float = 0.0,
+    out_zp: int = 0,
+    conf_thresh: float = 0.25,
+) -> np.ndarray | None:
+    """Decode ST X-LINUX-AI / Ultralytics YOLOv8-Pose `(56, N)` output into normalized `(17, 3)` `(x, y, conf)`.
+
+    Handles:
+      - Flat 1D (`75264` for `256x256`), `(1, 56, N)`, or `(1, N, 56)` float32/int8/uint8 tensors,
+      - Both normalized `[0..1]` (TFLite/NBG) and pixel `[0..in_w]` (ONNX) coordinate scales,
+      - Multi-person NMS + foreground primary-dancer selection,
+      - Exact letterbox un-padding back to `[0..1]` of the original camera resolution (e.g. `640x480`, `1920x1080`).
+    """
+    arr = np.asarray(raw)
+    if np.issubdtype(arr.dtype, np.integer):
+        if out_scale > 0.0:
+            arr = (arr.astype(np.float32) - float(out_zp)) * float(out_scale)
+        else:
+            arr = arr.astype(np.float32)
+    elif arr.dtype != np.float32:
+        arr = arr.astype(np.float32)
+
+    preds = _resolve_yolov8_pose_matrix(arr, out_shape=out_shape)
+    scores = preds[4, :]
+    keep = np.flatnonzero(scores >= conf_thresh)
+    if keep.size == 0:
+        return None
+    if keep.size > 32:
+        top_rel = np.argsort(scores[keep])[::-1][:32]
+        keep = keep[top_rel]
+
+    cand_scores = scores[keep]
+    boxes = preds[0:4, keep].T  # (M, 4): cx, cy, w, h
+    kps = preds[5:56, keep].T.reshape(-1, 17, 3)  # (M, 17, 3): x, y, conf
+
+    max_coord = max(float(np.max(np.abs(boxes))), float(np.max(np.abs(kps[:, :, :2]))))
+    if max_coord > 2.0:
+        boxes_px = boxes.copy()
+        kx_px = kps[:, :, 0]
+        ky_px = kps[:, :, 1]
+    else:
+        boxes_px = np.column_stack((
+            boxes[:, 0] * float(in_w),
+            boxes[:, 1] * float(in_h),
+            boxes[:, 2] * float(in_w),
+            boxes[:, 3] * float(in_h),
+        ))
+        kx_px = kps[:, :, 0] * float(in_w)
+        ky_px = kps[:, :, 1] * float(in_h)
+
+    kc = kps[:, :, 2]
+    if float(np.min(kc)) < -0.1 or float(np.max(kc)) > 1.1:
+        kc = 1.0 / (1.0 + np.exp(-np.clip(kc, -20.0, 20.0)))
+    else:
+        kc = np.clip(kc, 0.0, 1.0)
+
+    surviving = _nms_xywh(boxes_px, cand_scores, iou_thresh=0.45)
+    if not surviving:
+        return None
+
+    # Select primary foreground performer (confidence weighted by bounding-box prominence).
+    surv_arr = np.asarray(surviving, dtype=np.int32)
+    areas = np.maximum(0.0, boxes_px[surv_arr, 2]) * np.maximum(0.0, boxes_px[surv_arr, 3])
+    area_frac = np.clip(areas / max(float(in_w * in_h), 1.0), 0.0, 1.0)
+    rank = cand_scores[surv_arr] * (0.65 + 0.35 * np.sqrt(area_frac))
+    best = int(surv_arr[int(np.argmax(rank))])
+
+    pad_left, pad_top, new_w, new_h = letterbox if letterbox is not None else (0, 0, in_w, in_h)
+    x_norm = np.clip((kx_px[best] - float(pad_left)) / max(float(new_w), 1.0), -0.15, 1.15)
+    y_norm = np.clip((ky_px[best] - float(pad_top)) / max(float(new_h), 1.0), -0.15, 1.15)
+    return np.stack((x_norm, y_norm, kc[best]), axis=-1).astype(np.float32)
+
+
+def _detect_pose_arch(out_shape: Sequence[int]) -> str:
+    """Identify whether an NPU / TFLite pose model is `yolov8_pose` (`56 x N`) or `movenet` (`17 x 3`)."""
+    elems = int(np.prod([max(1, int(d)) for d in out_shape])) if out_shape else 0
+    if elems > 56 and elems % 56 == 0:
+        return 'yolov8_pose'
+    return 'movenet'
+
+
 class StaiMpuPoseTracker:
-    """STM32MP257F-DK VeriSilicon NPU MoveNet tracker using ST's `stai_mpu` Python API (zero MediaPipe)."""
+    """STM32MP257F-DK VeriSilicon NPU tracker supporting BOTH ST X-LINUX-AI YOLOv8-Pose & MoveNet `.nb` models."""
 
     def __init__(
         self,
@@ -218,22 +512,72 @@ class StaiMpuPoseTracker:
 
         in_info = self._net.get_input_infos()[0]
         out_info = self._net.get_output_infos()[0]
-        in_shape = tuple(in_info.get_shape() if hasattr(in_info, 'get_shape') else in_info['shape'])
-        self._in_h = int(in_shape[1]) if len(in_shape) >= 3 else 192
-        self._in_w = int(in_shape[2]) if len(in_shape) >= 3 else 192
+        in_shape = tuple(int(d) for d in (in_info.get_shape() if hasattr(in_info, 'get_shape') else in_info['shape']))
+        out_shape = tuple(int(d) for d in (out_info.get_shape() if hasattr(out_info, 'get_shape') else out_info['shape']))
+        self._in_h, self._in_w, self._in_layout = _parse_image_input_shape(in_shape)
+        self._out_shape = out_shape
+        self._arch = _detect_pose_arch(out_shape)
         raw_dtype = in_info.get_dtype() if hasattr(in_info, 'get_dtype') else in_info.get('dtype', np.uint8)
         self._in_dtype = np.dtype(raw_dtype)
         self._in_scale, self._in_zp = _extract_quant_params(in_info)
         self._out_scale, self._out_zp = _extract_quant_params(out_info)
+        if network_override is None:
+            print(
+                f'[STAI-NPU] Loaded {self.model_path.name} ({self._arch}, '
+                f'in={self._in_w}x{self._in_h} {self._in_dtype.name}, out={self._out_shape})',
+                flush=True,
+            )
 
     def process(self, image_bgr, timestamp_s: float) -> list[tuple[float, float, float, float]] | None:
         del timestamp_s
-        inp = _preprocess_movenet_input(
-            image_bgr, self._in_h, self._in_w, self._in_dtype, self._in_scale, self._in_zp
-        )
+        letterbox: tuple[int, int, int, int] | None = None
+        if self._arch == 'yolov8_pose':
+            inp, letterbox = _preprocess_yolov8_pose_input(
+                image_bgr,
+                self._in_h,
+                self._in_w,
+                self._in_dtype,
+                self._in_scale,
+                self._in_zp,
+                layout=self._in_layout,
+            )
+        else:
+            inp = _preprocess_movenet_input(
+                image_bgr,
+                self._in_h,
+                self._in_w,
+                self._in_dtype,
+                self._in_scale,
+                self._in_zp,
+                layout=self._in_layout,
+            )
         self._net.set_input(0, inp)
         self._net.run()
-        raw_out = self._net.get_output(index=0)
+        raw_out = np.asarray(self._net.get_output(index=0))
+
+        # Auto-promote to YOLOv8-Pose decoder even if `get_shape()` omitted dimensions at init time.
+        if self._arch == 'yolov8_pose' or (raw_out.size > 56 and raw_out.size % 56 == 0):
+            if self._arch != 'yolov8_pose':
+                self._arch = 'yolov8_pose'
+            kp17 = _decode_yolov8_pose_output(
+                raw_out,
+                in_h=self._in_h,
+                in_w=self._in_w,
+                letterbox=letterbox,
+                out_shape=self._out_shape,
+                out_scale=self._out_scale,
+                out_zp=self._out_zp,
+                conf_thresh=max(0.22, self.min_valid_score * 0.85),
+            )
+            if kp17 is None or float(np.max(kp17[:, 2])) < self.min_valid_score:
+                return None
+            return coco17_to_mediapipe33(
+                kp17,
+                yx_order=False,
+                calibrate_score=True,
+                min_valid_score=self.min_valid_score,
+            )
+
         kp17 = _decode_movenet_output(raw_out, self._out_scale, self._out_zp)
         if float(np.max(kp17[:, 2])) < self.min_valid_score:
             return None
@@ -252,14 +596,14 @@ class StaiMpuPoseTracker:
 
 
 class TfliteMoveNetPoseTracker:
-    """Portable MoveNet SinglePose `.tflite` tracker (works on Mac or Linux CPU via LiteRT / TFLite)."""
+    """Portable MoveNet / YOLOv8-Pose `.tflite` tracker (works on Mac or Linux CPU via LiteRT / TFLite)."""
 
     def __init__(self, model_path: Path | str, *, min_valid_score: float = 0.28, yx_order: bool = True):
         self.model_path = Path(model_path)
         self.min_valid_score = float(min_valid_score)
         self.yx_order = bool(yx_order)
         if not self.model_path.is_file():
-            raise FileNotFoundError(f'MoveNet TFLite model not found: {self.model_path}')
+            raise FileNotFoundError(f'Pose TFLite model not found: {self.model_path}')
 
         interpreter_cls = None
         for mod_name in ('ai_edge_litert.interpreter', 'tflite_runtime.interpreter'):
@@ -279,20 +623,60 @@ class TfliteMoveNetPoseTracker:
         out_det = self._interp.get_output_details()[0]
         self._in_idx = int(in_det['index'])
         self._out_idx = int(out_det['index'])
-        self._in_h = int(in_det['shape'][1])
-        self._in_w = int(in_det['shape'][2])
+        self._in_h, self._in_w, self._in_layout = _parse_image_input_shape(in_det['shape'])
+        self._out_shape = tuple(int(d) for d in out_det['shape'])
+        self._arch = _detect_pose_arch(self._out_shape)
         self._in_dtype = np.dtype(in_det['dtype'])
         self._in_scale, self._in_zp = _extract_quant_params(in_det)
         self._out_scale, self._out_zp = _extract_quant_params(out_det)
 
     def process(self, image_bgr, timestamp_s: float) -> list[tuple[float, float, float, float]] | None:
         del timestamp_s
-        inp = _preprocess_movenet_input(
-            image_bgr, self._in_h, self._in_w, self._in_dtype, self._in_scale, self._in_zp
-        )
+        letterbox: tuple[int, int, int, int] | None = None
+        if self._arch == 'yolov8_pose':
+            inp, letterbox = _preprocess_yolov8_pose_input(
+                image_bgr,
+                self._in_h,
+                self._in_w,
+                self._in_dtype,
+                self._in_scale,
+                self._in_zp,
+                layout=self._in_layout,
+            )
+        else:
+            inp = _preprocess_movenet_input(
+                image_bgr,
+                self._in_h,
+                self._in_w,
+                self._in_dtype,
+                self._in_scale,
+                self._in_zp,
+                layout=self._in_layout,
+            )
         self._interp.set_tensor(self._in_idx, inp)
         self._interp.invoke()
-        raw_out = self._interp.get_tensor(self._out_idx)
+        raw_out = np.asarray(self._interp.get_tensor(self._out_idx))
+
+        if self._arch == 'yolov8_pose' or (raw_out.size > 56 and raw_out.size % 56 == 0):
+            kp17 = _decode_yolov8_pose_output(
+                raw_out,
+                in_h=self._in_h,
+                in_w=self._in_w,
+                letterbox=letterbox,
+                out_shape=self._out_shape,
+                out_scale=self._out_scale,
+                out_zp=self._out_zp,
+                conf_thresh=max(0.22, self.min_valid_score * 0.85),
+            )
+            if kp17 is None or float(np.max(kp17[:, 2])) < self.min_valid_score:
+                return None
+            return coco17_to_mediapipe33(
+                kp17,
+                yx_order=False,
+                calibrate_score=True,
+                min_valid_score=self.min_valid_score,
+            )
+
         kp17 = _decode_movenet_output(raw_out, self._out_scale, self._out_zp)
         if float(np.max(kp17[:, 2])) < self.min_valid_score:
             return None
@@ -311,11 +695,11 @@ class TfliteMoveNetPoseTracker:
 
 
 def discover_stai_pose_model() -> Path | None:
-    """Locate an installed ST X-LINUX-AI MoveNet `.nb` / `.tflite` pose model on STM32MP257F-DK."""
+    """Locate an installed ST X-LINUX-AI YOLOv8-Pose or MoveNet `.nb` / `.tflite` model on STM32MP257F-DK."""
     for folder in DEFAULT_STAI_MODEL_DIRS:
         if not folder.is_dir():
             continue
-        for pattern in ('*movenet*.nb', '*pose*.nb', '*movenet*.tflite', '*pose*.tflite'):
+        for pattern in ('*yolo*pose*.nb', '*movenet*.nb', '*pose*.nb', '*yolo*pose*.tflite', '*movenet*.tflite', '*pose*.tflite'):
             matches = sorted(folder.rglob(pattern))
             if matches:
                 return matches[0]

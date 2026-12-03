@@ -194,6 +194,149 @@ class Phase4AudioAndStm32Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_pose_backend('unknown_backend')
 
+    def test_stai_mpu_yolov8_pose_75264_flat_buffer_letterbox_and_static_affine(self):
+        # Reproduce the exact STM32MP257F-DK X-LINUX-AI YOLOv8n-Pose (256x256 -> 56x1344 = 75264)
+        # flat NPU output buffer on both 640x480 and 1920x1080 (Logitech C920) camera frames.
+        out_scale, out_zp = 1.0 / 128.0, -128
+
+        class _StaticAffineQP:
+            def __init__(self, scale: float, zp: int):
+                self.static_affine = type('SA', (), {'scale': scale, 'zero_point': zp})()
+
+        class _YoloTensorInfo:
+            def __init__(self, shape, dtype, scale=0.0, zp=0):
+                self._shape, self._dtype = shape, dtype
+                self._qp = _StaticAffineQP(scale, zp)
+            def get_shape(self): return self._shape
+            def get_dtype(self): return self._dtype
+            def get_qparams(self): return self._qp
+
+        class _FakeYoloPoseStaiNet:
+            def __init__(self, *, anchor_first: bool = False, pixel_coords: bool = False, quantized_out: bool = False):
+                self.anchor_first = anchor_first
+                self.pixel_coords = pixel_coords
+                self.quantized_out = quantized_out
+                self.r_wr_xy = (0.56, 0.42)  # normalized in original camera frame
+                self.r_el_xy = (0.62, 0.48)
+                self.src_wh = (640, 480)
+                self.person_present = True
+                self.last_input = None
+
+            def get_input_infos(self):
+                return [_YoloTensorInfo((1, 256, 256, 3), np.uint8, 1.0 / 255.0, 0)]
+
+            def get_output_infos(self):
+                shp = (1, 1344, 56) if self.anchor_first else (1, 56, 1344)
+                dt = np.int8 if self.quantized_out else np.float32
+                sc = out_scale if self.quantized_out else 0.0
+                zp = out_zp if self.quantized_out else 0
+                return [_YoloTensorInfo(shp, dt, sc, zp)]
+
+            def set_input(self, idx, data):
+                assert idx == 0
+                self.last_input = data
+
+            def run(self):
+                pass
+
+            def _map_to_letterbox(self, x_orig: float, y_orig: float) -> tuple[float, float]:
+                src_w, src_h = self.src_wh
+                scale = min(256.0 / src_w, 256.0 / src_h)
+                new_w, new_h = round(src_w * scale), round(src_h * scale)
+                pad_l, pad_t = (256 - new_w) // 2, (256 - new_h) // 2
+                x_px = x_orig * new_w + pad_l
+                y_px = y_orig * new_h + pad_t
+                return (x_px, y_px) if self.pixel_coords else (x_px / 256.0, y_px / 256.0)
+
+            def get_output(self, index=0):
+                assert index == 0
+                preds = np.zeros((56, 1344), dtype=np.float32)
+                # Populate realistic background grid cx/cy + near-zero background conf.
+                preds[0, :1024] = np.tile(np.linspace(0.02, 0.98, 32, dtype=np.float32), 32)
+                preds[1, :1024] = np.repeat(np.linspace(0.02, 0.98, 32, dtype=np.float32), 32)
+                if self.pixel_coords:
+                    preds[0:2, :1024] *= 256.0
+                preds[4, :] = 0.002
+
+                if self.person_present:
+                    # Distractor small background person at anchor 120 (should lose to foreground dancer!).
+                    bg_cx, bg_cy = self._map_to_letterbox(0.15, 0.30)
+                    bg_s = 24.0 if self.pixel_coords else (24.0 / 256.0)
+                    preds[0:5, 120] = [bg_cx, bg_cy, bg_s, bg_s * 1.5, 0.72]
+                    for ci in range(17):
+                        preds[5 + 3 * ci : 8 + 3 * ci, 120] = [bg_cx, bg_cy, 0.65]
+
+                    # Foreground main dancer at anchor 512 (+ overlapping duplicate at 513 pruned by NMS).
+                    coords_xy = {
+                        0: (0.50, 0.20), 3: (0.47, 0.20), 4: (0.53, 0.20),
+                        5: (0.40, 0.35), 6: (0.60, 0.35), 7: (0.34, 0.48), 8: self.r_el_xy,
+                        9: (0.30, 0.52), 10: self.r_wr_xy, 11: (0.44, 0.65), 12: (0.56, 0.65),
+                        13: (0.44, 0.85), 14: (0.56, 0.85), 15: (0.44, 0.95), 16: (0.56, 0.95),
+                    }
+                    cx, cy = self._map_to_letterbox(0.50, 0.58)
+                    bw = 110.0 if self.pixel_coords else (110.0 / 256.0)
+                    bh = 180.0 if self.pixel_coords else (180.0 / 256.0)
+                    for anc, conf in ((512, 0.88), (513, 0.79)):
+                        preds[0:5, anc] = [cx, cy, bw, bh, conf]
+                        for ci in range(17):
+                            ox, oy = coords_xy.get(ci, (0.50, 0.50))
+                            lx, ly = self._map_to_letterbox(ox, oy)
+                            preds[5 + 3 * ci : 8 + 3 * ci, anc] = [lx, ly, 0.86]
+
+                buf = preds.T.copy() if self.anchor_first else preds
+                if self.quantized_out:
+                    q = np.clip(np.round(buf / out_scale + out_zp), -128, 127).astype(np.int8)
+                    return q.reshape(-1)  # exact flat 75264 1D array returned by libstai_mpu_ovx!
+                return buf.reshape(-1)
+
+        # 1. Test 1920x1080 Logitech C920 16:9 frame + flat 75264 float output -> exact un-letterboxed coords!
+        net_hd = _FakeYoloPoseStaiNet(anchor_first=False, pixel_coords=False, quantized_out=False)
+        net_hd.src_wh = (1920, 1080)
+        tracker_hd = StaiMpuPoseTracker('yolov8n_256_pose.nb', network_override=net_hd)
+        frame_1080p = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        pts = tracker_hd.process(frame_1080p, 0.0)
+        self.assertIsNotNone(pts)
+        self.assertEqual(net_hd.last_input.shape, (1, 256, 256, 3))
+        # Nose (index 0) and right ankle (index 28) should land back on (0.50, 0.20) and (0.56, 0.95)!
+        self.assertAlmostEqual(pts[0][0], 0.50, places=2)
+        self.assertAlmostEqual(pts[0][1], 0.20, places=2)
+        self.assertAlmostEqual(pts[28][0], 0.56, places=2)
+        self.assertAlmostEqual(pts[28][1], 0.95, places=2)
+
+        # Empty room returns None cleanly.
+        net_hd.person_present = False
+        self.assertIsNone(tracker_hd.process(frame_1080p, 0.03))
+
+        # 2. Test quantized INT8 static_affine + anchor-first (1, 1344, 56) + pixel coords [0..256] -> HARD_PUNCH!
+        net_q = _FakeYoloPoseStaiNet(anchor_first=True, pixel_coords=True, quantized_out=False)
+        tracker_q = StaiMpuPoseTracker('yolov8n_256_pose_af.nb', network_override=net_q)
+        frame_480p = np.zeros((480, 640, 3), dtype=np.uint8)
+        ext = FeatureExtractor()
+        for i in range(5):
+            p = tracker_q.process(frame_480p, i / 30.0)
+            self.assertIsNotNone(p)
+            f = ext.update(p, i / 30.0)
+            self.assertTrue(f.tracked)
+
+        punches = []
+        for k, (wr_xy, el_xy) in enumerate(
+            (((0.74, 0.39), (0.67, 0.42)), ((0.94, 0.36), (0.72, 0.36))),
+            start=5,
+        ):
+            net_q.r_wr_xy, net_q.r_el_xy = wr_xy, el_xy
+            p = tracker_q.process(frame_480p, k / 30.0)
+            f = ext.update(p, k / 30.0)
+            punches.extend(m for m in f.moves if m.kind == 'HARD_PUNCH' and m.side == 'right')
+        self.assertGreaterEqual(len(punches), 1)
+
+        # Verify static_affine quantized INT8 output also decodes normalized [0..1] YOLOv8 tensors cleanly.
+        net_int8 = _FakeYoloPoseStaiNet(anchor_first=False, pixel_coords=False, quantized_out=True)
+        tracker_int8 = StaiMpuPoseTracker('yolov8n_256_int8.nb', network_override=net_int8)
+        pts_int8 = tracker_int8.process(frame_480p, 0.5)
+        self.assertIsNotNone(pts_int8)
+        self.assertAlmostEqual(pts_int8[0][0], 0.50, places=1)
+        self.assertAlmostEqual(pts_int8[0][1], 0.20, places=1)
+
 
 if __name__ == '__main__':
     unittest.main()
