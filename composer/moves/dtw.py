@@ -262,6 +262,7 @@ class StreamingDtwMatcher:
         self._frame_count = 0
         self.last_scores: dict[str, float] = {}
         self.last_distances: dict[str, float] = {}
+        self.last_progress: dict[str, float] = {}
 
     @classmethod
     def from_directory(cls, dataset_dir: Path, **kwargs) -> 'StreamingDtwMatcher':
@@ -324,12 +325,15 @@ class StreamingDtwMatcher:
         best: DtwMatch | None = None
         scores: dict[str, float] = {}
         dists: dict[str, float] = {}
+        progress_map: dict[str, float] = {}
 
         # Multi-scale speed invariance: test 0.72x (fast), 1.00x (normal), and 1.35x (slow) durations!
         for label, clips in self.templates.items():
             base_dur = self.label_durations.get(label, self.window_seconds)
             thresh = self.label_thresholds.get(label, self.max_distance)
             label_best_dist = float('inf')
+            best_q: np.ndarray | None = None
+            best_tpl: np.ndarray | None = None
 
             for scale in (0.72, 1.00, 1.35):
                 q = self._query_at_duration(base_dur * scale)
@@ -338,23 +342,36 @@ class StreamingDtwMatcher:
                 # At least one coordinate/angle channel must exhibit real temporal motion (>= 0.055).
                 if float(np.max(np.std(q, axis=0))) < 0.055:
                     continue
-                d = min(banded_dtw_distance(q, tpl, band=self.band) for tpl in clips)
-                if d < label_best_dist:
-                    label_best_dist = d
+                for tpl in clips:
+                    d = banded_dtw_distance(q, tpl, band=self.band)
+                    if d < label_best_dist:
+                        label_best_dist = d
+                        best_q = q
+                        best_tpl = tpl
 
             dists[label] = label_best_dist
             if not np.isfinite(label_best_dist):
                 scores[label] = 0.0
+                progress_map[label] = 0.0
                 continue
 
             # Map distance smoothly onto [0..1] where `dist == thresh` -> `min_confidence` (0.32).
             conf = float(max(0.0, min(1.0, 1.0 - (label_best_dist / max(thresh, 1e-4)) * (1.0 - self.min_confidence))))
             scores[label] = conf
+            if best_q is not None and best_tpl is not None and conf >= 0.30:
+                # Estimate real-time intra-move progress (0..1) by matching latest pose frame against template.
+                a_norm = normalize_for_dtw(best_q)
+                b_norm = normalize_for_dtw(best_tpl)
+                frame_dists = np.linalg.norm(b_norm - a_norm[-1], axis=1)
+                progress_map[label] = float(np.argmin(frame_dists) / max(1, len(frame_dists) - 1))
+            else:
+                progress_map[label] = 0.0
             if label_best_dist <= thresh and (best is None or conf > best.confidence):
                 best = DtwMatch(label=label, confidence=conf, distance=label_best_dist, threshold=thresh)
 
         self.last_scores = scores
         self.last_distances = dists
+        self.last_progress = progress_map
         if best is None or best.confidence < self.min_confidence:
             return []
 

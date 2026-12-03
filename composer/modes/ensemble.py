@@ -25,6 +25,8 @@ class Player:
     scale: float = 0.0
     pose: AirPose | None = None
     controller: AirInstrumentMode | None = None
+    energy: float = 0.0
+    stage_x: float = 0.5
 
 
 class Ensemble:
@@ -44,6 +46,11 @@ class Ensemble:
         self.pending = []
         self.releases = []
         self.presets_dirty = True
+        self.band_energy = 0.0
+        self.shared_chord_name = style.progression[0].name
+        self.genre_key = style.key
+        self.beat_active = True
+        self.tick = 0
 
     def demo(self, seconds):
         poses = [demo_landmarks(seconds, 1 - (i + 0.5) / len(self.players), i, scale=0.15)
@@ -95,15 +102,53 @@ class Ensemble:
             if 0 < dt <= 0.25:
                 player.velocity = tuple(0.4 * v + 0.6 * (new - old) / dt
                                         for v, new, old in zip(player.velocity, hip, player.center))
+                h_spd = 0.0
+                for prev_h, cur_h in zip(player.hands, hands):
+                    if prev_h is not None and cur_h is not None:
+                        h_spd = max(h_spd, dist(prev_h, cur_h) / dt)
+                target_e = clamp(h_spd / 5.0 + 0.4 * dist((0.0, 0.0), player.velocity))
+                player.energy = 0.72 * player.energy + 0.28 * target_e
             else:
                 player.velocity = (0.0, 0.0)
+                player.energy *= 0.85
+            player.stage_x = 1.0 - hip[0] if mirror else hip[0]
             player.center, player.hands, player.seen, player.scale = hip, hands, timestamp, scale
         for slot, player in enumerate(self.players):
             if player and slot not in assignments:
                 player.hands = (None, None)
                 player.pose = None
                 player.direction[:] = [0, 0]
-        return Features(tracked=bool(self.visible), energy=0.5 if self.visible else 0.0)
+                player.energy *= 0.80
+        # Sync Guitar player's live chord name + compute real ensemble energy & arm heights for Wearable Shirt!
+        active_energies = [p.energy for p in self.players if p is not None and p.pose is not None]
+        self.band_energy = clamp(max(active_energies, default=0.0) * 0.7 + (sum(active_energies) / max(1, len(active_energies))) * 0.3)
+        guitar_ctrl = None
+        for slot, player in enumerate(self.players):
+            if player and self.roles[slot] == 'guitar' and player.controller is not None:
+                guitar_ctrl = player.controller
+                self.shared_chord_name = guitar_ctrl.current_chord_name
+                break
+        if guitar_ctrl is not None:
+            for slot, player in enumerate(self.players):
+                if player and self.roles[slot] == 'piano' and player.controller is not None:
+                    player.controller.chord_degree = guitar_ctrl.chord_degree
+                    player.controller.current_chord_name = guitar_ctrl.current_chord_name
+        avg_lh = avg_rh = 0.0
+        n_vis = 0
+        for p in self.players:
+            if p and p.pose is not None:
+                n_vis += 1
+                if p.pose.hands[0] is not None:
+                    avg_lh += clamp(0.75 - 0.55 * p.pose.hands[0][1])
+                if p.pose.hands[1] is not None:
+                    avg_rh += clamp(0.75 - 0.55 * p.pose.hands[1][1])
+        self.tick = int(timestamp * (self.bpm / 15.0))
+        return Features(
+            tracked=bool(self.visible),
+            energy=max(0.25, self.band_energy) if self.visible else 0.0,
+            left_height=clamp(avg_lh / max(1, n_vis)),
+            right_height=clamp(avg_rh / max(1, n_vis)),
+        )
 
     def _match(self, detections, timestamp, aspect):
         """Maximize retained players, then minimize total predicted torso distance."""
@@ -181,7 +226,13 @@ class Ensemble:
                           for role, bus in BUSES.items())
             self.presets_dirty = False
         for slot, side, hand, strength in self.pending:
-            note = CONGAS[side][int(hand[1] > 0.55)]
+            # 3-zone expressive Conga articulation strictly in (60=Slap/High, 61=Open Mid, 62=Tumbao Bass).
+            if hand[1] <= 0.22:
+                note = 62
+            elif strength >= 0.78 or hand[1] > 0.55:
+                note = CONGAS[side][1]
+            else:
+                note = CONGAS[side][0]
             events.append(Event(BUSES['congas'], 0, note, strength, frame + MOVE_HIT_CUSHION_FRAMES))
         self.pending.clear()
         for player in self.players:
@@ -194,10 +245,30 @@ class Ensemble:
         return events
 
     def controls(self):
-        return dict(bpm=self.bpm, energy=0.5, cutoff=[9600, 10500, 11000, 12500],
-                    gain=[0.8, 0.85, 0.78, 0.85], reverb=[0.20, 0.05, 0.04, 0.03],
-                    bend=[0.0] * 4, pan=[-0.28, 0.0, 0.28, 0.0],
-                    delay_send=0.10, resonance=0.8, sidechain=0.0)
+        # Spatial stereo stage panning from each musician's horizontal position + live band energy dynamics!
+        pans = [-0.28, 0.0, 0.28, 0.0]
+        rhythm_active = False
+        for slot, player in enumerate(self.players):
+            if player is not None and player.pose is not None:
+                role = self.roles[slot]
+                bus = BUSES[role]
+                pans[bus] = clamp((player.stage_x - 0.5) * 1.15, -0.65, 0.65)
+                if role in ('drums', 'congas') and player.energy >= 0.12:
+                    rhythm_active = True
+        e = max(0.30, self.band_energy) if self.visible else 0.0
+        cut_lift = 1800.0 * e
+        return dict(
+            bpm=self.bpm,
+            energy=e,
+            cutoff=[8800.0 + cut_lift, 9600.0 + cut_lift, 10500.0 + cut_lift, 12500.0],
+            gain=[0.82, 0.85, 0.80, 0.88],
+            reverb=[0.18 + 0.12 * e, 0.08 + 0.10 * e, 0.05, 0.04],
+            bend=[0.0] * 4,
+            pan=pans,
+            delay_send=0.08 + 0.08 * e,
+            resonance=0.80,
+            sidechain=0.22 if rhythm_active else 0.0,
+        )
 
     def draw(self, cv2, detector, image, mirror):
         for _, pose in self.visible:

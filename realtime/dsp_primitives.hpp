@@ -112,6 +112,19 @@ public:
         level_ = 0.f;
     }
 
+    void retrigger() noexcept {
+        stage_ = Stage::attack;
+        level_ = std::min(level_, 0.38f);
+    }
+
+    void fast_release(float release_ms) noexcept {
+        float r_samp = std::max(1.f, sample_rate * release_ms * 0.001f);
+        release_coeff_ = std::exp(-9.210f / r_samp);
+        if (stage_ != Stage::off) {
+            stage_ = Stage::release;
+        }
+    }
+
     void off() noexcept {
         if (stage_ != Stage::off && stage_ != Stage::release) {
             stage_ = Stage::release;
@@ -325,11 +338,14 @@ struct Voice {
     uint8_t drum = 0;
     uint8_t proc_perc = 0;
 
+    float sample_rate_jitter = 1.f;
+    float drift_inc = 0.f;
     bool active = false;
     bool is_sample = false;
     bool is_sine = false;
     bool use_vfilt = false;
     bool use_waveguide = false;
+    bool is_drum_kit_voice = false;
 
     static bool is_procedural_percussion(uint8_t n) noexcept {
         return n == 37 || n == 39 || n == 41 || n == 45 || n == 48
@@ -343,7 +359,8 @@ struct Voice {
         unsigned preset,
         const Wavetables& tables,
         SampleView asset,
-        bool is_drum_kit = false
+        bool is_drum_kit = false,
+        uint32_t rr_seq = 0
     ) noexcept {
         note = n;
         phase = 0.f;
@@ -357,7 +374,10 @@ struct Voice {
         gain = is_drum_kit ? velocity * (0.65f + 0.35f * velocity) : velocity;
         preset_id = uint8_t(preset);
         drum = (preset == 6 || preset == 7) ? uint8_t(preset - 5) : 0;
-        noise = 1234567u + uint32_t(n) * 2654435761u;
+        noise = 1234567u + uint32_t(n) * 2654435761u + rr_seq * 1013904223u;
+        sample_rate_jitter = 1.f;
+        drift_inc = 0.f;
+        is_drum_kit_voice = is_drum_kit;
 
         proc_perc = (is_drum_kit && is_procedural_percussion(n)) ? n : 0;
         bool is_riser = (!is_drum_kit && preset >= 8 && n == 120);
@@ -365,6 +385,20 @@ struct Voice {
         is_sine = (preset == 1);
         sample = asset;
         active = !is_sample || (sample.samples && sample.frames);
+
+        if (is_drum_kit) {
+            uint32_t h = rr_seq * 747796405u + 2891336453u;
+            float jitter = float(h >> 8) * (2.f / 16777216.f) - 1.f;
+            sample_rate_jitter = 1.f + 0.018f * jitter;
+            gain = std::clamp(gain * (1.f + 0.04f * jitter), 0.05f, 1.0f);
+        } else if (preset >= 8 && !is_riser && !(preset >= 19 && preset <= 23)) {
+            float p_off = float(rr_seq & 7u) * 0.031f;
+            phase = p_off;
+            phase2 = std::fmod(0.17f + p_off * 1.3f, 1.f);
+            phase3 = std::fmod(0.61f + p_off * 1.7f, 1.f);
+            uint32_t dh = rr_seq * 2654435761u + 1597334677u;
+            drift_inc = (float(dh >> 8) / 16777216.f - 0.5f) * 0.0014f;
+        }
 
         mod_env = 1.0f;
         filt_env = 1.0f;
@@ -397,7 +431,10 @@ struct Voice {
             if (n == 42 || n == 37 || n == 70) {
                 envelope.configure(0.8f, 48.f, 0.02f, 42.f);
                 max_age = uint32_t(0.10f * sample_rate);
-            } else if (n == 46 || n == 39 || n == 56 || n == 64) {
+            } else if (n == 46) {
+                envelope.configure(0.8f, 340.f, 0.06f, 220.f);
+                max_age = uint32_t(0.55f * sample_rate);
+            } else if (n == 39 || n == 56 || n == 64) {
                 envelope.configure(0.8f, 195.f, 0.08f, 180.f);
                 max_age = uint32_t(0.32f * sample_rate);
             } else if (n == 49 || n == 51) {
@@ -552,6 +589,44 @@ struct Voice {
         envelope.on();
     }
 
+    void reexcite(float velocity, const Wavetables& tables) noexcept {
+        (void)tables;
+        gain = std::clamp(std::max(gain * 0.55f, velocity), 0.1f, 1.0f);
+        if (preset_id == 19) {
+            wg_feedback = 0.9968f;
+            wg_damp = 0.34f + 0.30f * velocity;
+        } else if (preset_id == 20) {
+            wg_feedback = 0.9980f;
+            wg_damp = 0.58f + 0.32f * velocity;
+        } else if (preset_id == 21) {
+            wg_feedback = 0.9988f;
+            wg_damp = 0.62f + 0.28f * velocity;
+        } else if (preset_id == 22) {
+            wg_feedback = 0.9983f;
+            wg_damp = 0.42f + 0.40f * velocity;
+        } else {
+            wg_feedback = 0.9950f;
+            wg_damp = 0.24f + 0.22f * velocity;
+        }
+        float period = std::clamp(1.f / std::max(increment, 1.f / float(wg_size - 8)), 6.f, float(wg_size - 8));
+        uint32_t seed_len = std::min(wg_size, uint32_t(period) + 4u);
+        float smooth = (preset_id == 19) ? 0.42f : ((preset_id == 23) ? 0.55f : (0.18f + 0.20f * (1.f - velocity)));
+        float lp_seed = 0.f;
+        for (uint32_t i = 0; i < seed_len; ++i) {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            float w = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+            lp_seed = smooth * lp_seed + (1.f - smooth) * w;
+            float f_sin = std::sin(2.f * float(std::numbers::pi) * float(i) / period);
+            uint32_t idx = (wg_write + i) & (wg_size - 1);
+            wg_buf_[idx] = std::clamp(wg_buf_[idx] * 0.72f + 0.62f * (0.72f * lp_seed + 0.28f * f_sin), -2.0f, 2.0f);
+        }
+        age = 0;
+        filt_env = 1.0f;
+        envelope.retrigger();
+    }
+
     void off() noexcept {
         envelope.off();
         if (use_waveguide) {
@@ -583,7 +658,24 @@ struct Voice {
                 return a + (b - a) * frac;
             };
             out = {read(0) * gain * env, read(1) * gain * env};
-            sample_position += bend_ratio;
+            if (is_drum_kit_voice && note == 46) {
+                float t = float(age) / float(sample_rate);
+                noise ^= noise << 13;
+                noise ^= noise >> 17;
+                noise ^= noise << 5;
+                float w1 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+                body_z1 += 0.28f * (w1 - body_z1);
+                float air = (w1 - body_z1);
+                float ring = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
+                float tail = (0.68f * air + 0.32f * ring) * std::exp(-6.5f * t) * gain * env * 0.22f;
+                out.l += tail;
+                out.r -= tail * 0.85f;
+                phase += 0.089f;
+                phase2 += 0.137f;
+                if (phase >= 1.f) phase -= 1.f;
+                if (phase2 >= 1.f) phase2 -= 1.f;
+            }
+            sample_position += bend_ratio * sample_rate_jitter;
             if (!envelope.active()) {
                 active = false;
             }
@@ -746,7 +838,7 @@ struct Voice {
             }
         } else if (preset_id == 8) {
             // Warm Analog Unison Pad: lush stereo detuned saw/tri blend with gentle blooming filter.
-            float inc = std::min(increment * bend_ratio, 0.45f);
+            float inc = std::min(increment * bend_ratio * (1.f + drift_inc), 0.45f);
             filt_env += 0.00018f * (1.0f - filt_env);
             float saw_mix = 0.52f + 0.28f * gain;
             float tri_mix = 1.f - saw_mix;
@@ -790,7 +882,7 @@ struct Voice {
             if (phase3 >= 1.f) phase3 -= 1.f;
         } else if (preset_id == 10) {
             // Prophet / Diva Supersaw Lead: lush stereo detuned saws + warm triangle core + filter pluck.
-            float inc = std::min(increment * bend_ratio, 0.45f);
+            float inc = std::min(increment * bend_ratio * (1.f + drift_inc), 0.45f);
             mod_env *= 0.99970f;
             filt_env *= filt_decay;
 
@@ -812,7 +904,7 @@ struct Voice {
             if (phase3 >= 1.f) phase3 -= 1.f;
         } else if (preset_id == 11) {
             // Moog-Style Sub + Mid Bass: tight sine foundation + saturated resonant saw pluck.
-            float inc = std::min(increment * bend_ratio, 0.45f);
+            float inc = std::min(increment * bend_ratio * (1.f + drift_inc), 0.45f);
             filt_env *= filt_decay;
 
             float sub = tables.oscillator(phase, band, true);
@@ -908,7 +1000,7 @@ struct Voice {
             // Karplus-Strong / Extended Waveguide Plucked Strings (Presets 19..23):
             //   19: Nylon Guitar, 20: Steel Guitar, 21: Electric Guitar, 22: Electric/Slap Bass, 23: Upright Bass
             float inc = std::max(increment * bend_ratio, 1.f / float(wg_size - 8));
-            float period = std::clamp(1.f / inc, 4.f, float(wg_size - 8));
+            float period = std::clamp(1.f / inc - 0.45f, 4.f, float(wg_size - 8));
             float read_pos = float(wg_write) + float(wg_size) - period;
             uint32_t i0 = uint32_t(read_pos) & (wg_size - 1);
             uint32_t i1 = (i0 + 1u) & (wg_size - 1);
@@ -985,8 +1077,19 @@ struct Voice {
 
 class VoicePool {
     std::array<Voice, voices_per_limb> voices_{};
+    uint32_t hit_counter_ = 0;
 
 public:
+    uint32_t active_count() const noexcept {
+        uint32_t count = 0;
+        for (const auto& v : voices_) {
+            if (v.active) {
+                ++count;
+            }
+        }
+        return count;
+    }
+
     void note_on(
         uint8_t n,
         float value,
@@ -995,6 +1098,27 @@ public:
         SampleView sample,
         bool is_drum_kit = false
     ) noexcept {
+        uint32_t seq = ++hit_counter_;
+
+        // True acoustic Hi-Hat choke group: Closed/Pedal Hat (42/44) chokes ringing Open Hat (46)!
+        if (is_drum_kit && (n == 42 || n == 44)) {
+            for (auto& v : voices_) {
+                if (v.active && v.note == 46) {
+                    v.envelope.fast_release(18.f);
+                }
+            }
+        }
+
+        // Sympathetic string re-excitation for Karplus-Strong plucked instruments (Presets 19..23).
+        if (!is_drum_kit && preset >= 19 && preset <= 23) {
+            for (auto& v : voices_) {
+                if (v.active && !v.envelope.releasing() && v.note == n && v.preset_id == preset) {
+                    v.reexcite(value, t);
+                    return;
+                }
+            }
+        }
+
         // Prefer: (1) free voice, (2) oldest releasing voice (quietest -> zero click), (3) oldest active voice.
         Voice* selected = nullptr;
         Voice* oldest_rel = nullptr;
@@ -1016,7 +1140,7 @@ public:
         if (!selected) {
             selected = oldest_rel ? oldest_rel : oldest_any;
         }
-        selected->start(n, value, preset, t, sample, is_drum_kit);
+        selected->start(n, value, preset, t, sample, is_drum_kit, seq);
     }
 
     void note_off(uint8_t n) noexcept {

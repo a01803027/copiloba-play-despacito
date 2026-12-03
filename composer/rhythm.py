@@ -22,14 +22,24 @@ class MultiSourceTempoTracker:
         self.bpm = initial_bpm
         self.confidence = 0.0
         self.source = 'none'
+        self.beat_phase = 0.0
+        self.downbeat_confidence = 0.0
         self._samples: deque[tuple[float, float, float, float, float, float]] = deque(maxlen=240)
         self._last_estimate_t = -1e9
+        self._last_phase_t: float | None = None
+        self._prev_sig = [0.0, 0.0]  # (prev_val, prev_slope) for impact nadir/peak detection
+        self._last_impact_t = -1e9
 
     def reset(self, bpm: float | None = None):
         self._samples.clear()
         self.confidence = 0.0
         self.source = 'none'
+        self.beat_phase = 0.0
+        self.downbeat_confidence = 0.0
         self._last_estimate_t = -1e9
+        self._last_phase_t = None
+        self._prev_sig = [0.0, 0.0]
+        self._last_impact_t = -1e9
         if bpm is not None:
             self.bpm = bpm
 
@@ -51,6 +61,45 @@ class MultiSourceTempoTracker:
             self._samples.clear()
             self.confidence = 0.0
             self.source = 'none'
+            self._last_phase_t = None
+            self.downbeat_confidence = 0.0
+
+        # Advance continuous phase-locked beat oscillator and pull toward physical impact peaks.
+        if self._last_phase_t is not None and timestamp > self._last_phase_t:
+            dt_p = min(0.25, timestamp - self._last_phase_t)
+            self.beat_phase = (self.beat_phase + dt_p * (self.bpm / 60.0)) % 1.0
+            # Select physical impact signal matching the current rhythmic leader.
+            if self.source == 'legs':
+                sig = leg_pulse
+                min_amp = 0.20
+            elif self.source == 'head':
+                sig = -head_y
+                min_amp = 0.015
+            elif self.source == 'arms':
+                sig = arm_speed
+                min_amp = 0.50
+            else:
+                # Image y is downward, so hip_y local maximum = physical bounce bottom (downbeat!).
+                sig = hip_y
+                min_amp = 0.008
+            slope = (sig - self._prev_sig[0]) / max(dt_p, 1e-3)
+            # Detect local maximum crossing (rising -> falling) spaced at least half a beat apart.
+            min_gap = 0.45 * (60.0 / max(60.0, self.bpm))
+            if (
+                self._prev_sig[1] > min_amp
+                and slope <= 0.0
+                and (timestamp - self._last_impact_t) >= min_gap
+                and self.confidence >= 0.40
+            ):
+                self._last_impact_t = timestamp
+                err = ((0.0 - self.beat_phase + 0.5) % 1.0) - 0.5
+                self.beat_phase = (self.beat_phase + 0.30 * err) % 1.0
+                self.downbeat_confidence = _clamp(self.confidence, 0.0, 1.0)
+            else:
+                self.downbeat_confidence *= 0.985
+            self._prev_sig[0] = sig
+            self._prev_sig[1] = slope
+        self._last_phase_t = timestamp
 
         self._samples.append((timestamp, hip_y, head_y, arm_speed, shoulder_tilt, leg_pulse))
         # Prune older than WINDOW_SECONDS + 0.5s buffer.

@@ -85,6 +85,10 @@ class Features:
     custom_move_fluency: float = 0.0
     custom_move_label: str = ''
     custom_move_profile: SoundProfile | None = None
+    beat_phase: float = 0.0          # 0..1 phase-locked body downbeat oscillator
+    wave_crest: float = 0.0          # -1..+1 live traveling arm-wave crest position
+    wave_active: bool = False        # True while a traveling crest crosses the 6-joint arm chain
+    custom_move_progress: float = 0.0  # 0..1 real-time prefix progress inside a forming Tier 2 move
 
     def to_dict(self):
         return asdict(self)
@@ -249,6 +253,10 @@ class FeatureExtractor:
             custom_move_fluency=self.fluency,
             custom_move_label=held.custom_move_label,
             custom_move_profile=held.custom_move_profile,
+            beat_phase=self.tempo_tracker.beat_phase,
+            wave_crest=0.0,
+            wave_active=False,
+            custom_move_progress=held.custom_move_progress * decay,
         )
 
     def _select_legs(self, points):
@@ -563,7 +571,7 @@ class FeatureExtractor:
         ml_probs: dict[str, float] = {}
         tier2_conf = 0.0
         forming_label = ''
-        forming_conf = forming_complexity = 0.0
+        forming_conf = forming_complexity = forming_progress = 0.0
         if pose_frame.tracked:
             if self.tcn_classifier is not None:
                 candidates.extend(self.tcn_classifier.update(timestamp, pose_frame.feature_vector))
@@ -582,6 +590,8 @@ class FeatureExtractor:
                     forming_label = label.upper()
                     source = self.dtw_matcher if key.startswith('dtw:') else self.tcn_classifier
                     forming_complexity = source.label_complexities.get(label, 0.0)
+                    if self.dtw_matcher is not None and key.startswith('dtw:'):
+                        forming_progress = getattr(self.dtw_matcher, 'last_progress', {}).get(label, 0.0)
         self.last_ml_probs = ml_probs
         tier2_anticipation = clamp((tier2_conf - 0.32) / 0.38) if tier2_conf > 0.32 else 0.0
 
@@ -705,6 +715,10 @@ class FeatureExtractor:
             custom_move_fluency=self.fluency,
             custom_move_label=forming_label,
             custom_move_profile=self.sound_profiles.get(forming_label, self.sound_profiles.get(base_label)),
+            beat_phase=self.tempo_tracker.beat_phase,
+            wave_crest=getattr(move_snap, 'wave_crest', 0.0),
+            wave_active=getattr(move_snap, 'wave_active', False),
+            custom_move_progress=forming_progress if forming_conf >= 0.32 else 0.0,
         )
         self.last_features = result
         return result

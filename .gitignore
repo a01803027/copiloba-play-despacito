@@ -16,3 +16,4 @@ artifacts/verify_*
 
 .venv-mac/
 artifacts/
+songs/

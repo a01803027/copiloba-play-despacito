@@ -212,3 +212,29 @@ defecto es congas, guitarra, piano y batería. Pulsa el número del puesto y
 **I** para recorrer o intercambiar instrumentos. El seguimiento conserva el
 puesto durante 0.85 s de oclusión. Un cruce prolongado puede intercambiar
 identidades. La ruta con cámara o vídeo usa MediaPipe multipose.
+
+
+---
+
+## Live-Feel Overhaul & Real-Time Song Remixing (`--song`)
+
+- **Phase-Locked Beat Pocket & Conversational Band** (`composer/rhythm.py`, `composer/arrangement.py`, `composer/brain.py`, `composer/modes/core_conductor.py`):
+  - `MultiSourceTempoTracker` tracks continuous `beat_phase` from physical foot/hip/head downbeat impacts, and `Composer` gently nudges quarter-note downbeats (`±10%` step max) onto the dancer's physical bounce with style-specific groove micro-timing (`lofi` laid-back snare, `latin` forward clave, `unplugged` pickup push).
+  - `CoreBodyConductor` registers player-initiated melodic calls (`head` nod/tilt, `band` arm sweeps) with `Composer`, ducking colliding sequencer notes and prompting `PhraseSequencer` to answer with a consonant diatonic echo on the next half-bar alongside multi-bar motif evolution and a smooth 5-stage drum density morph.
+- **Tactile Play Modes & Intra-Move Tracking** (`composer/modes/air_instruments.py`, `limb_mapper.py`, `ensemble.py`, `moves/recognizer.py`, `moves/dtw.py`):
+  - **Air Guitar**: Velocity-scaled strum timing, Schmitt-trigger chord hysteresis, neck-angle projection, fretting-hand vibrato, and outer-bridge palm-muting.
+  - **Air Piano**: Harmonic-magnet lower scale bed (`y >= -0.04`) + upper chromatic row (`y < -0.04`) + keybed-press hold sustain + translucent AR keyboard overlay.
+  - **Air Drums**: Earlier deceleration impact detection, dynamic left-foot hi-hat openness, and spatial AR drum impact halos.
+  - **4-Limb Mapper**: Hysteretic 8-zone boundaries, real physical wrist-velocity vibrato, elbow-extension filter warmth, and upward-pullback staccato damping.
+  - **4-Player Ensemble**: Guitar-to-Piano shared chord sync, real per-player spatial stage panning, live band energy/sidechain, 3-zone Congas (`60/61/62`), and live Wearable LED Shirt output.
+  - **Moves**: Live 6-joint `ARM_WAVE` crest stereo panning (`wave_crest`) and streaming DTW prefix progress (`custom_move_progress`) for progressive pre-completion riff anticipation.
+- **C++20 Real-Time DSP & Zero-Dependency WSOLA Stem Deck** (`realtime/dsp_primitives.hpp`, `audio_engine.hpp`, `stem_worker.hpp`):
+  - Drum hit round-robin pitch/gain micro-variation, authentic Open-Hat (`46`) metallic shimmer + Closed-Hat (`42`/`44`) `18 ms` choke group, Karplus-Strong sympathetic same-note string re-excitation with loop-delay tuning compensation, subtle analog synth drift, and Bass (`limb 2`) sidechain ducking.
+  - `StemWorker` stores 4 stereo stems in compact `int16` (`4×` less RAM on STM32MP257F-DK) with a built-in **phase-locked 4-stem WSOLA real-time time-stretcher** (works with `CV_DAW_WITH_RUBBERBAND=OFF`), while `AudioEngine` routes stems through per-stem Cytomic SVF filters, sidechain, reverb/delay sends, and a pre-allocated DJ Stutter Roll (`16`), Vinyl Tape-Stop (`17`), Restart/Seek (`18`), and deterministic Set-Mute (`20..23`) deck over frozen IPC ABI v3 (`4544` bytes).
+- **Live Song Playback & Body Remixing** (`composer/remix_prep.py`, `composer/remix.py`, `composer/app.py`):
+  - Prepare any `.wav`/`.mp3`/`.m4a`/`.flac` or generate the built-in 16-bar 4-stem demo via `python -m composer.remix_prep --demo songs/sunset_groove`.
+  - Launch with `python -m composer.app --launch-engine --song songs/sunset_groove`: start in **Body DJ Remix** mode (planted-feet acapella breakdown, `ARMS_CROSS_CUT` vocal isolation, `BODY_FREEZE` vocal delay tail, `SQUAT_DIVE` full-song filter sweep, `DOUBLE_ARM_RISE` progressive `1/2 -> 1/4 -> 1/8` stutter roll, `OVERHEAD_DROP` release, `[7/8/9/0]` stem mutes, `[R]` restart, `[U]` tape-stop) and press `[M]` to enter **"Join the Band"** stem-replacement mode in `Air Guitar`, `Air Piano`, `Air Drums`, or `Limbs` locked to the song's exact key and progression!
+- **Wearable LED Shirt** (`composer/wearable/`, `wearable_esp32/`):
+  - Default BLE target merged to `Playera_LED_ESP32` (`38:18:2B:8A:F6:AA`, `CHAR_RX_UUID = 6e400002-...`, MAC-first BlueZ scan with name fallback and `response=False` Write-Without-Response).
+  - Dual wire protocols (`--wearable-protocol lr` default for `L0..24`/`R0..24`/`OFF` firmware; `--wearable-protocol full` for `S...`/`FX ...`/`CFG ...` 120 FPS choreography firmware) and dual lighting modes (`--wearable-mode music` default so the entire strip pulses/breathes in sync with BPM beats, live audio `events`, song stems, and drops; `--wearable-mode limb` for per-arm shirt sleeve mapping).
+  - All 6 palettes mapped (`unplugged=0, remix=1, lofi=2, latin=3, synthwave=4, dnb=5`), `HIP_DROP` (`KL`/`KR`) and `SQUAT_DIVE` (`SD`) FX codes (`<= 20` ASCII bytes), and 120 FPS spring-damped fluid sleeve waves + idle ember breathing on ESP32.

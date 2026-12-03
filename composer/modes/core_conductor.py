@@ -54,6 +54,8 @@ class CoreBodyConductor:
         self._last_r_arm_t = -1e9
         self._last_l_arm_t = -1e9
         self._prev_chord_notes: tuple[int, ...] = ()
+        self.last_call_degrees: tuple[int, ...] = ()
+        self.last_call_frame: int = -1
 
     @staticmethod
     def rhythm_intent(features: Features) -> float:
@@ -96,6 +98,7 @@ class CoreBodyConductor:
             return []
 
         events: list[Event] = []
+        call_degs: list[int] = []
         hit_frame = frame + MOVE_HIT_CUSHION_FRAMES
         deg = chord_spec.degree
         scale = style.scale
@@ -111,7 +114,9 @@ class CoreBodyConductor:
             vel = clamp(0.40 + abs(nod_v) / 3.8, 0.38, 0.84)
             if lead_limb is not None:
                 # Pitch follows head_pitch (looking up = sparkling upper octave, down = warm mid)!
-                nod_deg = deg + (7 if features.head_pitch >= 0.36 else (4 if nod_v > 0 else 2))
+                nod_off = 7 if features.head_pitch >= 0.36 else (4 if nod_v > 0 else 2)
+                nod_deg = deg + nod_off
+                call_degs.append(nod_off)
                 midi = max(55, min(91, degree_to_midi(nod_deg, max(58, base + 12), scale)))
                 dur = int(RATE * 0.38)
                 events.extend((
@@ -127,6 +132,7 @@ class CoreBodyConductor:
                 # Consonant chord-tone dyad (3rd + 5th on right tilt, 5th + Octave on left tilt)!
                 d1 = 2 if tilt_zone > 0 else 4
                 d2 = d1 + (2 if abs(tilt_zone) == 1 else 5)
+                call_degs.extend((d1, d2))
                 m1 = max(55, min(89, degree_to_midi(deg + d1, max(58, base + 12), scale)))
                 m2 = max(58, min(92, degree_to_midi(deg + d2, max(58, base + 12), scale)))
                 dur = int(RATE * 0.50)
@@ -232,6 +238,7 @@ class CoreBodyConductor:
                 self._last_r_arm_t = seconds
                 if lead_limb is not None:
                     pent = (0, 2, 4, 5, 7, 9)
+                    call_degs.append(pent[r_zone])
                     m_lead = max(55, min(91, degree_to_midi(deg + pent[r_zone], max(58, base + 12), scale)))
                     v_r = clamp(0.46 + features.right_speed / 5.5, 0.46, 0.88)
                     dur_r = int(RATE * 0.32)
@@ -257,6 +264,9 @@ class CoreBodyConductor:
                     ))
             self._prev_l_arm_zone = l_zone
 
+        if call_degs:
+            self.last_call_degrees = tuple(call_degs)
+            self.last_call_frame = hit_frame
         return events
 
     @staticmethod

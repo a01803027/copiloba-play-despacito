@@ -8,6 +8,7 @@ from .ble_transport import (
 )
 from .orchestrator import LedShirtOrchestrator, create_shirt_orchestrator
 from .protocol import (
+    DEFAULT_DEVICE_MAC,
     DEFAULT_DEVICE_NAME,
     NUS_RX_CHAR_UUID,
     NUS_SERVICE_UUID,
@@ -25,6 +26,7 @@ from .protocol import (
 
 __all__ = [
     'BleNusTransport',
+    'DEFAULT_DEVICE_MAC',
     'DEFAULT_DEVICE_NAME',
     'LedShirtOrchestrator',
     'MockWearableTransport',

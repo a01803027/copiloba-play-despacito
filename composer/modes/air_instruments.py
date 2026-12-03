@@ -75,6 +75,7 @@ class AirSettings:
     piano_octaves: int = 3
     sensitivity: float = 1.0
     diagnostics: bool = False
+    harmonic_magnet: bool = True
 
 
 @dataclass
@@ -94,7 +95,7 @@ class Strike:
             self.armed, self.peak = True, 0.0
             return 0.0
         peak = max(self.peak, down)
-        impact = (self.peak >= threshold and down <= self.peak * 0.55) if braking else down >= threshold
+        impact = (self.peak >= threshold and down <= self.peak * 0.62) if braking else down >= threshold
         self.peak = peak if down > 0.28 else 0.0
         if impact and self.armed and now - self.last_hit >= 0.11:
             self.armed, self.last_hit, self.peak = False, now, 0.0
@@ -118,6 +119,7 @@ class AirInstrumentMode:
 
     def set_style(self, style):
         self.style = style
+        self._chord_y_anchor = None
         self._select_guitar_chord(1.10)
 
     def reset_tracking(self):
@@ -131,6 +133,10 @@ class AirInstrumentMode:
         self.last_strummed_strings = (-1, -10.0)
         self.last_pad_hit = ('', -10.0)
         self.last_kick = -KICK_MIN_GAP_FRAMES
+        self._chord_y_anchor = None
+        self.guitar_vibrato = 0.0
+        self.hihat_open = False
+        self._hand_held_note = [None, None]
 
     def set_instrument(self, name):
         if name not in AIR_INSTRUMENTS:
@@ -161,7 +167,13 @@ class AirInstrumentMode:
     def _select_guitar_chord(self, hand_y):
         scale = self.style.scale
         zones = min(6, len(scale))
-        degree = min(zones - 1, int(clamp((1.10 - hand_y) / 1.65) * zones))
+        pos = clamp((1.10 - hand_y) / 1.65) * zones
+        degree = min(zones - 1, int(pos))
+        # Schmitt-trigger hysteresis after initial chord lock prevents wrist tremor flickering.
+        if self._chord_y_anchor is not None and hasattr(self, 'chord_degree') and degree != self.chord_degree:
+            if abs(hand_y - self._chord_y_anchor) < 0.042:
+                return
+        self._chord_y_anchor = hand_y
         base = self.style.base_midi - 12
         if base < 40:
             base += 12 * ((51 - base) // 12)
@@ -198,6 +210,15 @@ class AirInstrumentMode:
                         events.append(Event(3, 0, 42, move.intensity, frame))
         if pose.hands[0] is not None:
             self._select_guitar_chord(pose.hands[0][1])
+            prev_l = previous.hands[0] if previous else None
+            if prev_l is not None and dt > 0:
+                l_vy = (pose.hands[0][1] - prev_l[1]) / dt
+                # Fretting-hand micro-oscillation drives authentic string vibrato bend!
+                self.guitar_vibrato = 0.65 * self.guitar_vibrato + 0.35 * clamp(l_vy * 0.22, -0.85, 0.85)
+            else:
+                self.guitar_vibrato *= 0.85
+        else:
+            self.guitar_vibrato *= 0.80
         hand = pose.hands[1]
         old = previous.hands[1] if previous else None
         if hand is None:
@@ -205,10 +226,13 @@ class AirInstrumentMode:
             return
         y = hand[1]
         speed = abs(y - old[1]) / dt if old is not None and dt else 0.0
+        # Subtle neck tilt centered at x=0.40 so natural fretting height angles the virtual fretboard.
+        neck_tilt = clamp((pose.hands[0][1] - 0.45) * 0.10, -0.045, 0.045) if pose.hands[0] is not None else 0.0
+        strum_step = int(clamp(RATE * 0.011 / max(speed, 0.75), 96, 520))
         indices = range(6) if old is None or y >= old[1] else range(5, -1, -1)
         hit_count = 0
         for i in indices:
-            height = GUITAR_STRING_HEIGHTS[i]
+            height = GUITAR_STRING_HEIGHTS[i] + neck_tilt * (0.40 - hand[0])
             side = 1 if y > height + 0.023 else (-1 if y < height - 0.023 else 0)
             if not side:
                 continue
@@ -222,8 +246,10 @@ class AirInstrumentMode:
                 continue
             self.last_string_hit[i] = pose.timestamp
             self.last_strummed_strings = (i, pose.timestamp)
-            self._note(events, self.guitar_notes[i], speed, frame + hit_count * 320,
-                       int(RATE * (0.34 if features.squat_depth >= 0.3 else 1.15)))
+            # Bridge-zone palm mute or deep squat shortens string decay crisply.
+            palm_mute = features.squat_depth >= 0.30 or (0.76 <= abs(x) <= GUITAR_HALF_WIDTH)
+            self._note(events, self.guitar_notes[i], speed, frame + hit_count * strum_step,
+                       int(RATE * (0.28 if palm_mute else 1.15)))
             hit_count += 1
 
     def piano_key(self, x):
@@ -231,17 +257,48 @@ class AirInstrumentMode:
         return 60 - (self.settings.piano_octaves // 2) * 12 + min(
             keys, int(clamp(x / self.settings.piano_width + 0.5) * (keys + 1)))
 
+    def piano_key_expressive(self, x, y):
+        """Harmonic-magnet keybed: lower plane gently magnetizes near-miss keys into active scale;
+        raising hands into the upper row (`y < -0.04`) plays full chromatic accidentals."""
+        keys = self.settings.piano_octaves * 12
+        base_c = 60 - (self.settings.piano_octaves // 2) * 12
+        pos = clamp(x / self.settings.piano_width + 0.5) * (keys + 1)
+        idx = min(keys, int(pos))
+        midi = base_c + idx
+        if not self.settings.harmonic_magnet or y < -0.04:
+            return midi
+        scale_pcs = {(self.style.base_midi + s) % 12 for s in self.style.scale}
+        if (midi % 12) in scale_pcs:
+            return midi
+        frac = pos - idx
+        # Gently pull borderline hits toward the nearest in-scale neighbor.
+        if frac >= 0.5 and ((midi + 1) % 12) in scale_pcs and idx + 1 <= keys:
+            return midi + 1
+        if ((midi - 1) % 12) in scale_pcs and idx - 1 >= 0:
+            return midi - 1
+        return midi
+
     def _piano(self, pose, dt, frame, features, events):
         for side, hand in enumerate(pose.hands):
             if hand is None:
                 self.strokes[side] = Strike()
+                self._hand_held_note[side] = None
                 continue
+            held = self._hand_held_note[side]
+            if held is not None:
+                h_note, strike_y = held
+                if h_note in self.playing_notes and hand[1] >= strike_y + 0.16:
+                    # Pressing deeper into the invisible keybed sustains the note smoothly until lifted!
+                    self.playing_notes[h_note] = max(self.playing_notes[h_note], frame + int(RATE * 0.18))
+                elif hand[1] < strike_y - 0.04:
+                    self._hand_held_note[side] = None
             speed = self.strokes[side].update(hand[1], dt, pose.timestamp, 0.95 / self.settings.sensitivity,
                                                braking=False)
             if speed and abs(hand[0]) <= self.settings.piano_width * 0.5:
-                note = self.piano_key(hand[0])
+                note = self.piano_key_expressive(hand[0], hand[1])
                 duration = int(RATE * (2.6 if features.squat_depth >= 0.22 else 0.55))
                 self._note(events, note, speed, frame, duration)
+                self._hand_held_note[side] = (note, hand[1])
 
     @staticmethod
     def drum_zone(y, face, previous):
@@ -263,6 +320,7 @@ class AirInstrumentMode:
                 note, label = DRUM_ZONES[side][stroke.zone]
                 self._note(events, note, speed, frame)
                 self.last_pad_hit = (label, pose.timestamp)
+        self.hihat_open = False
         for side, position in enumerate(pose.feet):
             if position is None or not dt or self.foot_ground[side] is None:
                 self.foot_ground[side] = position
@@ -270,6 +328,8 @@ class AirInstrumentMode:
                 continue
             ground = self.foot_ground[side]
             lift = ground - position
+            if side == 0 and lift >= 0.14:
+                self.hihat_open = True
             if lift < 0.045:
                 self.foot_ground[side] = max(position, ground - dt * 0.10)
                 self.foot_armed[side] = True
@@ -318,11 +378,16 @@ class AirInstrumentMode:
         return events
 
     def controls(self, features, bpm):
-        bend = clamp(features.torso_lean * 1.6, -1.5, 2.0) if self.instrument == 'guitar' else 0.0
-        return dict(bpm=bpm, energy=features.energy, cutoff=[12500.0] * 4,
-                    gain=[0.87, 0.85, 0.78, 0.89], reverb=[0.11, 0.16, 0.05, 0.06],
-                    bend=[bend, 0.0, 0.0, 0.0], pan=[0.0] * 4, delay_send=0.08,
-                    resonance=0.75, sidechain=0.0)
+        bend = clamp(features.torso_lean * 1.6 + self.guitar_vibrato, -1.8, 2.0) if self.instrument == 'guitar' else 0.0
+        squat_warm = 1.0 - 0.52 * features.squat_depth
+        air_cut = clamp(12500.0 * squat_warm, 1400.0, 14000.0)
+        pan_lead = clamp(features.lateral_balance * 0.35 + features.head_tilt * 0.25, -0.55, 0.55)
+        rev_exp = 0.08 * features.expansion
+        return dict(bpm=bpm, energy=max(0.35, features.energy), cutoff=[air_cut, air_cut, 12500.0, 13500.0],
+                    gain=[0.87, 0.85, 0.78, 0.89], reverb=[0.11 + rev_exp, 0.16 + rev_exp, 0.05, 0.06],
+                    bend=[bend, 0.0, 0.0, 0.0], pan=[pan_lead * 0.5, pan_lead, 0.0, 0.0],
+                    delay_send=clamp(0.08 + 0.18 * abs(features.head_tilt), 0.0, 0.45),
+                    resonance=clamp(0.75 + 0.35 * features.squat_depth, 0.70, 1.45), sidechain=0.0)
 
 
 def demo_landmarks(seconds, center=0.5, phase=0.0, *, scale=0.25):

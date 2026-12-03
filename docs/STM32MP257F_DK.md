@@ -162,9 +162,9 @@ python3 -m composer.app \
 
 ---
 
-## Step 7 — Connect the ESP32 BLE Low Energy Wearable LED Shirt (`CV-DAW-SHIRT`)
+## Step 7 — Connect the ESP32 BLE Low Energy Wearable LED Strip (`Playera_LED_ESP32`)
 
-The STM32MP257F-DK includes an onboard **Murata LBEE5KL1YN Wi-Fi / Bluetooth Low Energy 5.x** module managed by **BlueZ (`bluetoothd`)** on OpenSTLinux 6.6 Scarthgap. CV-DAW talks to the ESP32 LED shirt over **BLE Nordic UART Service (`NUS`)** on an isolated daemon thread (`<= 20`-byte `WriteWithoutResponse` packets, zero pairing dialog, zero impact on the 60 Hz audio/vision loop).
+The STM32MP257F-DK includes an onboard **Murata LBEE5KL1YN Wi-Fi / Bluetooth Low Energy 5.x** module managed by **BlueZ (`bluetoothd`)** on OpenSTLinux 6.6 Scarthgap. CV-DAW talks to the ESP32 LED controller (**`Playera_LED_ESP32`**, default MAC **`38:18:2B:8A:F6:AA`**) over **BLE Nordic UART Service (`NUS`, RX `6e400002-b5a3-f393-e0a9-e50e24dcca9e`)** on an isolated daemon thread (`<= 20`-byte `WriteWithoutResponse` packets, zero pairing dialog, zero impact on the 60 Hz audio/vision loop).
 
 ### 7.1 Enable BLE & Install `bleak` on OpenSTLinux 6.6 Scarthgap
 ```bash
@@ -176,16 +176,16 @@ bluetoothctl power on
 python3 -m pip install --break-system-packages bleak
 ```
 
-### 7.2 Calibrate Physical Shirt Strip Segments Over BLE (No Reflash Needed)
-Power on the ESP32 DevKit (`wearable_esp32/playera_led_esp32/playera_led_esp32.ino`, advertising as `CV-DAW-SHIRT`) and verify the **Left Arm (Red) → Chest (Green) → Right Arm (Blue)** pixel boundaries:
+### 7.2 Test Beat-Synced LED Strip Over BLE (Works With Your Flashed `L`/`R`/`OFF` Firmware Immediately)
+Power on the ESP32 DevKit (`Playera_LED_ESP32`, `38:18:2B:8A:F6:AA`) and run the standalone 124 BPM beat-pulsing lightshow (defaults to `--protocol lr`, sending `L0..24`, `R0..24`, `OFF` with `response=False`):
 ```bash
 cd ~/cv-daw
-python3 -m composer.wearable.cli --mode ble --leds 25,10,25 --test-segments
-python3 -m composer.wearable.cli --mode ble --leds 25,10,25 --demo
+python3 -m composer.wearable.cli --mode ble --demo
 ```
+*(Once you flash the extended 120 FPS choreography sketch `wearable_esp32/playera_led_esp32/playera_led_esp32.ino` and mount the strip on the shirt, calibrate the **Left Arm (Red) → Chest (Green) → Right Arm (Blue)** boundaries with `--protocol full --leds 25,10,25 --test-segments`.)*
 
-### 7.3 Launch Full Live CV-DAW + NPU Pose + ALSA Audio + BLE LED Shirt
-Simply append `--wearable ble --wearable-leds <left>,<chest>,<right>` to your launch command:
+### 7.3 Launch Full Live CV-DAW + NPU Pose + ALSA Audio + Music-Synced BLE LEDs
+Simply append `--wearable ble` to your launch command (defaults to `Playera_LED_ESP32`, `38:18:2B:8A:F6:AA`, `--wearable-protocol lr`, `--wearable-mode music` so all LEDs pulse in tight sync with the live BPM beat, kicks/snares/chords/melody, drops, and `--song` stems):
 ```bash
 python3 -m composer.app \
   --mode camera \
@@ -197,9 +197,38 @@ python3 -m composer.app \
   --period-frames 256 \
   --alsa-periods 4 \
   --wearable ble \
-  --wearable-leds 25,10,25 \
   --no-window
 ```
+*(When the strip is mounted along the sleeves, switch to `--wearable-mode limb` — or `--wearable-protocol full --wearable-mode limb --wearable-leds 25,10,25` with the extended firmware.)*
+
+---
+
+## Step 7b — Live Song Playback & Body Remixing on STM32MP257F-DK (`--song`)
+
+CV-DAW's C++20 `StemWorker` stores all 4 stereo stems compactly in `int16` (`4×` lower RAM — ~92 MB for a 4-minute song) and includes a **built-in phase-locked 4-stem WSOLA real-time time-stretcher** (`CV_DAW_WITH_RUBBERBAND=OFF`, `< 0.5%` Cortex-A35 CPU) plus a zero-allocation DJ Stutter / Tape-Stop / Per-Stem SVF Filter deck inside `AudioEngine`.
+
+1. **Prepare a 4-stem Song Pack on your Mac (or generate the built-in studio demo)**:
+   ```bash
+   # Generate the built-in 104 BPM A-minor 4-stem studio demo pack
+   .venv-mac/bin/python -m composer.remix_prep --demo songs/sunset_groove
+
+   # Or prepare ANY .wav / .mp3 / .m4a song (uses Demucs if installed, or fast pure-NumPy 4-stem split)
+   .venv-mac/bin/python -m composer.remix_prep my_song.mp3 -o songs/my_song
+
+   # Copy the prepared Song Pack folder onto the STM32MP257F-DK
+   scp -r songs/sunset_groove root@192.168.7.1:~/cv-daw/songs/
+   ```
+2. **Launch Live Body DJ Remix + "Join the Band" Stem Replacement on STM32MP257F-DK**:
+   ```bash
+   python3 -m composer.app --launch-engine \
+     --song songs/sunset_groove \
+     --pose-backend stai-npu \
+     --npu-model /usr/local/x-linux-ai/pose-estimation/models/yolov8n_pose/yolov8n_256_quant_pt_uf_pose_coco-st.nb \
+     --gstreamer "v4l2src device=/dev/video7 ! image/jpeg,width=320,height=240,framerate=30/1 ! jpegdec ! videoconvert ! video/x-raw,format=BGR ! queue max-size-buffers=1 leaky=downstream ! appsink drop=true max-buffers=1 sync=false" \
+     --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 \
+     --no-window
+   ```
+   *(Swap `--alsa-device plughw:0,0` for `--alsa-device default --alsa-periods 4` when playing over a Bluetooth A2DP speaker, or add `--no-stretch-stems` to lock the track to its native studio BPM.)*
 
 ---
 
@@ -214,7 +243,7 @@ python3 -m composer.app \
 | Indoor USB webcam drops to ~16 FPS (e.g. Logitech C920) | `LatestCamera` now automatically sets `v4l2-ctl -c exposure_dynamic_framerate=0` to lock 30 FPS; also use `width=320,height=240` + `queue max-size-buffers=1 leaky=downstream` + `appsink drop=true max-buffers=1 sync=false` in `--gstreamer`. |
 | Low NPU pose detection rate in dim room | Improve frontal lighting or lower `min_valid_score` in `StaiMpuPoseTracker` (default `0.28`). |
 | Audio underruns (`xruns > 0`) | Use `--period-frames 256 --alsa-periods 3`, verify Core 1 `SCHED_FIFO` limits, and confirm `CV_DAW_VOICES_PER_LIMB=8` in the `audio-ready` startup line. |
-| BLE shirt `CV-DAW-SHIRT` not found | Run `bluetoothctl power on` and `bluetoothctl scan le` to confirm `CV-DAW-SHIRT` is advertising; if `hci0` is down on STM32MP257F-DK, run `rfkill unblock bluetooth && hciconfig hci0 up`. |
+| BLE shirt `Playera_LED_ESP32` (`38:18:2B:8A:F6:AA`) not found | Run `bluetoothctl power on` and `bluetoothctl scan le` to confirm `Playera_LED_ESP32` is advertising and not connected to another device; if `hci0` is down on STM32MP257F-DK, run `rfkill unblock bluetooth && hciconfig hci0 up`. Override MAC/name if needed via `--wearable-addr` / `--wearable-name`. |
 
 ## Remezcla y verificación de despliegue
 

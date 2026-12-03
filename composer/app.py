@@ -21,11 +21,12 @@ from .modes.air_instruments import AirPose, AirSettings, demo_landmarks
 from .modes.ensemble import Ensemble
 from .modes.instruments import parse_limb_assignment
 from .moves import CANONICAL_JOINTS
+from .remix import load_song_pack
 from .tracker import PoseTracker
 from .recorder import SessionRecorder
 from .ui import draw_hud, handle_window_key
 from .vision import AsyncPoseWorker, LatestCamera, create_pose_backend
-from .wearable import DEFAULT_DEVICE_NAME, create_shirt_orchestrator
+from .wearable import DEFAULT_DEVICE_MAC, DEFAULT_DEVICE_NAME, create_shirt_orchestrator
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -131,6 +132,11 @@ def start_engine(args):
                 command += ['--stretch-stems']
         if args.samples:
             command += ['--samples', *(str(Path(sample).resolve()) for sample in args.samples)]
+    elif getattr(args, 'song_pack', None) is not None:
+        pack = args.song_pack
+        command += ['--stems', f'{pack.bpm:.2f}', *(str(p) for p in pack.stem_paths())]
+        if not getattr(args, 'tempo_lock', False) and not getattr(args, 'no_stretch_stems', False):
+            command += ['--stretch-stems']
     if sys.platform == 'linux' and not args.offline_audio:
         for attr, flag in (('period', '--period'),
                            ('periods', '--periods'), ('audio_cpu', '--audio-cpu'),
@@ -209,8 +215,14 @@ def _build_parser():
     p.add_argument('--mode', choices=('mock', 'camera', 'video'), default='camera')
     p.add_argument('--genre', '--style', dest='genre', choices=EXTENDED_STYLE_ORDER, default=EXTENDED_STYLE_ORDER[0],
                    help='Estilo inicial; N/P cambia en vivo')
-    p.add_argument('--play-mode', choices=(*PLAY_MODES, 'ensemble'), default='band',
-                   help='Modo de juego: band (banda cuerpo completo), limbs (instrumento por extremidad), air (Air Guitar/Piano/Drums), ensemble (hasta cuatro personas)')
+    p.add_argument('--play-mode', choices=(*PLAY_MODES, 'remix', 'ensemble'), default=None,
+                   help='Modo de juego: band (banda cuerpo completo), limbs (4 extremidades), air (Air Guitar/Piano/Drums), remix (remezcla canción con --song), ensemble (hasta 4 personas)')
+    p.add_argument('--song', type=Path, default=None,
+                   help='Song Pack (carpeta con 4 stems + song.json) o archivo .wav/.mp3 para remezclar en vivo')
+    p.add_argument('--no-stretch-stems', action='store_true',
+                   help='Reproduce stems a su BPM original fijo sin time-stretching')
+    p.add_argument('--fast-split', action='store_true',
+                   help='Usa separador NumPy ultrarrápido al abrir un archivo de audio único con --song')
     p.add_argument('--ensemble-players', type=int, choices=range(1, 5), default=4,
                    help='Número máximo de personas en ensamble (1-4, por defecto 4)')
     p.add_argument('--limb-presets', default=None,
@@ -263,7 +275,12 @@ def _build_parser():
                    help='Sincroniza playera LED ESP32 (ble = BLE Low Energy NUS, serial = USB, mock = consola)')
     p.add_argument('--wearable-name', default=DEFAULT_DEVICE_NAME,
                    help=f'Nombre BLE del ESP32 (por defecto: {DEFAULT_DEVICE_NAME})')
-    p.add_argument('--wearable-addr', default=None, help='Dirección MAC/UUID BLE explícita opcional')
+    p.add_argument('--wearable-addr', default=DEFAULT_DEVICE_MAC,
+                   help=f'Dirección MAC/UUID BLE del ESP32 (por defecto: {DEFAULT_DEVICE_MAC})')
+    p.add_argument('--wearable-protocol', choices=('lr', 'full'), default='lr',
+                   help='Protocolo BLE ESP32: lr = L0..24/R0..24/OFF (firmware actual), full = S.../FX.../CFG')
+    p.add_argument('--wearable-mode', choices=('music', 'limb'), default='music',
+                   help='Modo de luces: music = toda la tira sigue el beat y la música, limb = altura por brazo')
     p.add_argument('--wearable-port', default=None, help='Puerto USB Serial para --wearable serial')
     p.add_argument('--wearable-leds', default='25,10,25',
                    help='Conteo de LEDs brazo_izq,pecho,brazo_der (por defecto: 25,10,25)')
@@ -276,6 +293,17 @@ def _build_parser():
 def main():
     parser = _build_parser()
     args = parser.parse_args()
+    song_pack = None
+    if args.song is not None:
+        try:
+            song_pack = load_song_pack(args.song, fast_split=args.fast_split)
+        except Exception as exc:
+            parser.error(f'No se pudo cargar --song {args.song}: {exc}')
+    args.song_pack = song_pack
+    if args.play_mode is None:
+        args.play_mode = 'remix' if song_pack is not None else 'band'
+    if args.play_mode == 'remix' and song_pack is None:
+        parser.error('--play-mode remix requiere --song <carpeta_song_pack_o_archivo_audio>')
     multiplayer = args.play_mode == 'ensemble'
     if not 1.0 <= args.piano_width <= 4.0 or not 0.5 <= args.air_sensitivity <= 2.0:
         parser.error('--piano-width admite 1-4 y --air-sensitivity admite 0.5-2')
@@ -338,6 +366,7 @@ def main():
         limb_presets=args.limb_presets,
         air_instrument=args.air_instrument,
         air_settings=settings,
+        song_pack=song_pack,
     )
     try:
         ensemble = Ensemble(composer.band.profile, composer.bpm, args.ensemble_players,
@@ -411,10 +440,12 @@ def main():
                 device_name=args.wearable_name,
                 address=args.wearable_addr,
                 serial_port=args.wearable_port,
+                protocol=args.wearable_protocol,
+                light_mode=args.wearable_mode,
             )
             print(
-                f'Playera LED activa ({args.wearable.upper()} -> {args.wearable_name}, '
-                f'LEDs={args.wearable_leds})',
+                f'Playera LED activa ({args.wearable.upper()} -> {args.wearable_name} [{args.wearable_addr}], '
+                f'protocol={args.wearable_protocol}, mode={args.wearable_mode}, LEDs={args.wearable_leds})',
                 flush=True,
             )
 
@@ -431,9 +462,10 @@ def main():
         if ensemble:
             print(f'[ENSEMBLE] Hasta {len(ensemble.players)} personas. [1-4] puesto, [I] instrumento, [Q] salir.', flush=True)
         else:
+            extra_song = '  [7/8/9/0] Stems  [R] Restart  [U] Tape-Stop' if composer.song_loaded else ''
             print(
                 f'[{composer.mode_badge}] {composer.preset} ({composer.bpm:.0f} BPM) — '
-                f'[1-{len(EXTENDED_STYLE_ORDER)}] estilo, [M] modo (Band/Limbs/Air), [I] instrumento/rig, [Z/X/C/V] extremidad, [q] salir.',
+                f'[1-{len(EXTENDED_STYLE_ORDER)}] estilo, [M] modo, [I] inst/rig, [Z/X/C/V] extremidad{extra_song}, [q] salir.',
                 flush=True,
             )
 
@@ -506,7 +538,12 @@ def main():
             ctrl = ensemble.controls() if ensemble else composer.controls(features)
             bridge.controls(ctrl)
             if shirt is not None:
-                shirt.update(features, composer)
+                shirt.update(
+                    features,
+                    ensemble if ensemble else composer,
+                    events=events,
+                    controls=ctrl,
+                )
             if cv2 is not None and not args.no_window and is_new_pose:
                 if ensemble:
                     display = ensemble.draw(cv2, detector, image, mirror)

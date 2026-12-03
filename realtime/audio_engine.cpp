@@ -536,12 +536,18 @@ int main(int argc, char** argv) {
 
         std::unique_ptr<StemWorker> worker;
         if (stem_paths[0]) {
+            if (!performance) {
+                initial_bpm = source_bpm;
+                shared.controls.target_bpm.store(float(initial_bpm));
+                stems->requested_bpm.store(float(initial_bpm));
+            }
             std::array<std::vector<float>, 4> data;
             for (unsigned i = 0; i < 4; ++i) {
                 data[i] = load_wav(stem_paths[i], uint64_t(sample_rate) * 60 * 15);
             }
+            bool use_fixed = !stretch_stems && (std::abs(source_bpm - initial_bpm) <= 0.25);
             worker = std::make_unique<StemWorker>(
-                *stems, std::move(data), source_bpm, initial_bpm, performance && !stretch_stems
+                *stems, std::move(data), source_bpm, initial_bpm, use_fixed
             );
             worker->wait_for_prebuffer();
         }

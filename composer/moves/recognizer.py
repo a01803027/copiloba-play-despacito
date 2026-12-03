@@ -45,6 +45,8 @@ class MoveSnapshot:
     side_step_groove: bool = False # True during rhythmic side-to-side groove
     squat_depth: float = 0.0       # 0..1 continuous deep squat underwater filter dive
     active_label: str = ''         # Short human-readable label for HUD
+    wave_crest: float = 0.0        # -1..+1 live traveling arm-wave crest position across 6-joint chain
+    wave_active: bool = False      # True while an arm wave crest is actively traveling across the body
 
 
 class BodyMoveRecognizer:
@@ -272,6 +274,21 @@ class BodyMoveRecognizer:
                 self._fire(events, 'open_burst', timestamp, MoveEvent('OPEN_BURST', 'both', clamp(expansion, 0.7, 1.0)), 'OPEN BURST!', 0.85)
 
         # --- 6) ARM_WAVE (Traveling crest OR continuous phase-lagged wave L->R / R->L!) ---
+        wave_crest = 0.0
+        wave_active = False
+        if both_ok and not self._arms_crossed and len(win_wave) >= 6:
+            # Real-time traveling crest position (-1=L_wrist .. +1=R_wrist) for instant live pan/ripple!
+            recent_chain = [s['chain'] for s in win_wave[-6:]]
+            joint_spans = [max(c[j] for c in recent_chain) - min(c[j] for c in recent_chain) for j in range(6)]
+            if max(joint_spans) >= 0.09 and (joint_spans[0] + joint_spans[5]) >= 0.14:
+                # Compute vertical rise above local mean for each joint along the 6-joint chain.
+                weights = [max(0.0, recent_chain[-1][j] - sum(c[j] for c in recent_chain) / len(recent_chain)) for j in range(6)]
+                w_sum = sum(weights)
+                if w_sum >= 0.08:
+                    positions = (-1.0, -0.6, -0.2, 0.2, 0.6, 1.0)
+                    wave_crest = clamp(sum(p * w for p, w in zip(positions, weights)) / w_sum, -1.0, 1.0)
+                    wave_active = True
+
         if both_ok and not self._arms_crossed and len(win_wave) >= 10 and self._ready('arm_wave', timestamp, 0.85):
             wave_dir = self._detect_arm_wave(win_wave)
             if wave_dir is not None:
@@ -402,6 +419,8 @@ class BodyMoveRecognizer:
             side_step_groove=side_step_groove,
             squat_depth=squat_depth,
             active_label=active_label,
+            wave_crest=wave_crest,
+            wave_active=wave_active,
         )
 
     @staticmethod
