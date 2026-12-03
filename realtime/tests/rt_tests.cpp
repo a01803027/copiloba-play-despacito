@@ -284,6 +284,26 @@ int main() {
         }
     }
 
+    {
+        Voice voice;
+        voice.start(60, 0.8f, marimba_preset, *tables, {});
+        float attack_peak = 0.f;
+        float tail_peak = 0.f;
+        for (unsigned i = 0; i < sample_rate * 3; ++i) {
+            float sample = voice.next(*tables, 1.f).l;
+            CHECK(finite(sample));
+            if (i < sample_rate / 20) {
+                attack_peak = std::max(attack_peak, std::abs(sample));
+            }
+            if (i >= sample_rate / 4 && i < sample_rate / 3) {
+                tail_peak = std::max(tail_peak, std::abs(sample));
+            }
+        }
+        CHECK(attack_peak > 0.1f);
+        CHECK(tail_peak > 0.01f && tail_peak < attack_peak * 0.4f);
+        CHECK(!voice.active);
+    }
+
     // 10. Sample voice release & StemBus clamping & zero-gain silence
     {
         std::array<float, 10000> sample{};

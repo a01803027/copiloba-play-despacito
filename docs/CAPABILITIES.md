@@ -238,3 +238,19 @@ identidades. La ruta con cámara o vídeo usa MediaPipe multipose.
   - Default BLE target merged to `Playera_LED_ESP32` (`38:18:2B:8A:F6:AA`, `CHAR_RX_UUID = 6e400002-...`, MAC-first BlueZ scan with name fallback and `response=False` Write-Without-Response).
   - Dual wire protocols (`--wearable-protocol lr` default for `L0..24`/`R0..24`/`OFF` firmware; `--wearable-protocol full` for `S...`/`FX ...`/`CFG ...` 120 FPS choreography firmware) and dual lighting modes (`--wearable-mode music` default so the entire strip pulses/breathes in sync with BPM beats, live audio `events`, song stems, and drops; `--wearable-mode limb` for per-arm shirt sleeve mapping).
   - All 6 palettes mapped (`unplugged=0, remix=1, lofi=2, latin=3, synthwave=4, dnb=5`), `HIP_DROP` (`KL`/`KR`) and `SQUAT_DIVE` (`SD`) FX codes (`<= 20` ASCII bytes), and 120 FPS spring-damped fluid sleeve waves + idle ember breathing on ESP32.
+
+## GTK touchscreen performance modes
+
+`interfaz/interfaz.py` starts one headless composer and DSP engine. Returning to
+Inicio, Baile or Instrumento silences the buses, sends shirt OFF and suspends pose
+inference. Camera capture stays open. GTK sends JSON lines over a pipe and watches
+a separate status pipe. The headless loop wakes when a selection arrives.
+
+| Touchscreen | Sound and tracking |
+| --- | --- |
+| Baile | Lo-fi → lofi, Afrobeat → latin, Disco → synthwave, Techno → dnb, Rock → unplugged. Full dance recognition, including the existing two-frame DTW evaluation stride when templates are loaded. |
+| Instrumento | Piano, Guitarra and Batería use Air hand/foot geometry and wrist motion for the shirt. |
+| Extremidades | Independent left/right arm/leg assignment. Piano → Rhodes, Marimba → synthesized mallet preset, Batería → drums, Synthe → synth, Eléctrica → electric guitar. Unassigned buses are silent. An arm downstroke of 0.22 torso lengths plays one note and a rise of 0.18 re-arms it. Feet must plant between lifts. Arm pitch and drum articulation follow the height at the start of the downstroke. Marimba rings out naturally. Rhodes, electric guitar and synth begin their envelope releases after 950, 1200 and 550 ms respectively. All four buses use the same 13.5 kHz cutoff, with zero gesture pitch bend or sidechain. Changing an active assignment preserves floor calibration and the other limbs’ notes. |
+| Fiesta | Up to four YOLO poses with independent guitar, drums, congas and piano assignments. With no assignments the camera worker counts at 4 Hz. With instruments selected it runs at playing speed. The backend reports the visible count to GTK up to five times per second. |
+
+See the HDMI touch menu section in [the board deployment guide](STM32MP257F_DK.md).

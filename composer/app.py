@@ -1,6 +1,7 @@
 """python -m composer.app: Pose-Only ~30 FPS Full-Body Move Recognition -> Lock-Free C++20 DSP."""
 from __future__ import annotations
 
+from dataclasses import replace
 import argparse
 import json
 import math
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from .brain import Event
 from .cameras import resolve_camera
 from .diagnose import write_report
 from .features import FeatureExtractor, Features, mock_features
@@ -24,6 +26,7 @@ from .moves import CANONICAL_JOINTS
 from .remix import load_song_pack
 from .tracker import PoseTracker
 from .recorder import SessionRecorder
+from .ui.control import MenuControl
 from .ui import draw_hud, handle_window_key
 from .vision import AsyncPoseWorker, LatestCamera, create_pose_backend
 from .wearable import DEFAULT_DEVICE_MAC, DEFAULT_DEVICE_NAME, create_shirt_orchestrator
@@ -194,10 +197,7 @@ def start_engine(args):
 
 def _clear_one_shots(features):
     if features.moves or features.shoulder_drop:
-        data = features.to_dict()
-        data['moves'] = ()
-        data['shoulder_drop'] = False
-        return features.__class__(**data)
+        return replace(features, moves=(), shoulder_drop=False)
     return features
 
 
@@ -269,6 +269,8 @@ def _build_parser():
     p.add_argument('--diagnose', nargs='?', const=15.0, type=float, default=None,
                    help='Graba sesión de diagnóstico en vivo (WAV + JSONL + reporte .md)')
     p.add_argument('--diagnose-dir', type=Path, default=ROOT / 'artifacts')
+    p.add_argument('--ui-ipc', action='store_true', help='Control GTK por líneas JSON en stdin, inicia en espera')
+    p.add_argument('--ui-status-fd', type=int, help=argparse.SUPPRESS)
     p.add_argument('--no-window', action='store_true')
     p.add_argument('--metrics', type=Path)
     p.add_argument('--wearable', choices=('off', 'ble', 'serial', 'mock'), default='off',
@@ -293,6 +295,9 @@ def _build_parser():
 def main():
     parser = _build_parser()
     args = parser.parse_args()
+    menu = MenuControl(args.ui_status_fd) if args.ui_ipc else None
+    if menu:
+        args.no_window = True
     song_pack = None
     if args.song is not None:
         try:
@@ -351,7 +356,7 @@ def main():
     started = time.monotonic()
     frames = tracked_frames = notes = 0
     max_loop = 0.0
-    energies: list[float] = []
+    energy_min, energy_max = 1.0, 0.0
     probes: list[float] = []
     tcn_path = args.tcn_model
     if tcn_path is None:
@@ -373,7 +378,7 @@ def main():
                             assignments=assignments, settings=settings) if multiplayer else None
     except ValueError as exc:
         parser.error(str(exc))
-    extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir) if not ensemble else None
+    extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir) if menu or not ensemble else None
     flash_state = {'move': ('', 0.0)}
     report: dict = {}
 
@@ -388,7 +393,7 @@ def main():
         if args.mode != 'mock':
             import cv2
 
-            if ensemble:
+            if ensemble or menu:
                 if args.pose_backend in ('stai-npu', 'movenet-tflite') or args.npu_model:
                     detector = create_pose_backend(
                         args.pose_backend,
@@ -423,7 +428,7 @@ def main():
                     camera_index, camera_name = resolve_camera(args.camera)
                     print(f'Cámara: {camera_name} — índice OpenCV {camera_index}', flush=True)
                     capture = LatestCamera(cv2, camera_index)
-                pose_worker = AsyncPoseWorker(capture, detector, multiple=multiplayer)
+                pose_worker = AsyncPoseWorker(capture, detector, multiple=multiplayer, paused=bool(menu))
             else:
                 capture = cv2.VideoCapture(str(args.video))
                 if not capture.isOpened():
@@ -475,10 +480,39 @@ def main():
         air_pose = None
         mirror = args.mode == 'camera' and not args.no_mirror
 
+        if menu:
+            menu.silence(bridge, composer, shirt)
+            ensemble = None
         while not args.seconds or time.monotonic() - started < args.seconds:
             begin = time.monotonic()
             if process and process.poll() is not None:
                 raise RuntimeError('El motor se detuvo durante la ejecución')
+            if menu:
+                command = menu.poll()
+                if menu.closed:
+                    break
+                if command:
+                    try:
+                        changed = menu.apply(command, composer, settings)
+                    except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+                        print(f'Comando de interfaz inválido: {exc}', file=sys.stderr)
+                        changed = False
+                    if changed and menu.changed_limbs is not None:
+                        for bus in menu.changed_limbs:
+                            for _ in range(2):
+                                bridge.send(Event(bus, 2, 0, 0.0, 0))
+                    elif changed:
+                        menu.silence(bridge, composer, shirt)
+                        ensemble = menu.party
+                        last_features = extractor.missing()
+                        composer.calibrator.reset()
+                        air_pose = last_points = None
+                        if pose_worker:
+                            pose_worker.configure(paused=menu.paused and not ensemble, multiple=bool(ensemble),
+                                                  interval=0.25 if menu.paused else 0)
+                if menu.paused and not ensemble:
+                    menu.wait(0.1)
+                    continue
             elapsed = begin - started
             rec_label = f'REC {elapsed:04.1f}/{args.seconds:.0f}s' if recorder and args.seconds else ('REC' if recorder else None)
             is_new_pose = False
@@ -486,7 +520,7 @@ def main():
             if args.mode == 'mock':
                 features = ensemble.demo(elapsed) if ensemble else mock_features(elapsed)
                 is_new_pose = True
-                if composer.play_mode == 'air':
+                if composer.play_mode in ('air', 'limbs'):
                     air_pose = AirPose.from_landmarks(demo_landmarks(elapsed), elapsed, 1.0, mirror=True)
             else:
                 if args.mode == 'camera':
@@ -509,9 +543,15 @@ def main():
                         last_points = points[0] if points else None
                     else:
                         last_points = points
-                        air_pose = AirPose.from_landmarks(points, timestamp, aspect, mirror=mirror)
+                        previous_air_pose = air_pose
+                        instrument_mode = composer.play_mode in ('air', 'limbs')
+                        air_pose = AirPose.from_landmarks(points, timestamp, aspect, mirror=mirror) if instrument_mode else None
                         torso_visible = points and all(points[i][3] > 0.5 for i in (11, 12, 23, 24))
-                        if torso_visible and (composer.play_mode == 'air' or any(points[i][3] > 0.5 for i in (15, 16))):
+                        if instrument_mode:
+                            features = air_pose.features(previous_air_pose, points) if air_pose else Features(tracked=False)
+                            if composer.play_mode == 'limbs':
+                                features = composer.calibrate_features(features, points, timestamp)
+                        elif torso_visible and any(points[i][3] > 0.5 for i in (15, 16)):
                             features = extractor.update(
                                 points, timestamp, aspect, bpm_range=composer.bpm_sync_range(),
                             )
@@ -530,12 +570,23 @@ def main():
                     if quit_requested:
                         break
 
+            if menu and ensemble:
+                menu.people(len(ensemble.visible), begin)
+                if menu.paused:
+                    ensemble.pending.clear()
+                    menu.wait(0.05)
+                    continue
             frame = bridge.metric(0)
             events = ensemble.events(frame) if ensemble else composer.update(features, frame, elapsed, pose=air_pose)
+            if menu and menu.muted:
+                events = [e for e in events if e.kind != 0 or e.limb not in menu.muted]
             for event in events:
                 bridge.send(event)
                 notes += event.kind == 0
             ctrl = ensemble.controls() if ensemble else composer.controls(features)
+            if menu:
+                for bus in menu.muted:
+                    ctrl['gain'][bus] = 0.0
             bridge.controls(ctrl)
             if shirt is not None:
                 shirt.update(
@@ -559,13 +610,17 @@ def main():
                     points=last_points, features=features, composer=composer, controls=ctrl, events=events,
                 )
             tracked_frames += features.tracked
-            energies.append(features.energy)
+            energy_min = min(energy_min, features.energy)
+            energy_max = max(energy_max, features.energy)
             frames += 1
             max_loop = max(max_loop, (time.monotonic() - begin) * 1000)
             rate = video_fps if args.mode == 'video' else (60 if args.mode == 'camera' else 30)
             delay = 1 / rate - (time.monotonic() - begin)
             if delay > 0:
-                time.sleep(delay)
+                if menu:
+                    menu.wait(delay)
+                else:
+                    time.sleep(delay)
 
         probes.append(bridge.probe())
         deadline = time.monotonic() + 1
@@ -580,7 +635,7 @@ def main():
             'camera_frames': capture.count if isinstance(capture, LatestCamera) else None,
             'max_python_processing_ms': max_loop, 'ipc_roundtrip_ms': probes,
             'events_sent': bridge.sent, 'note_ons': notes,
-            'energy_min': min(energies, default=0), 'energy_max': max(energies, default=0),
+            'energy_min': energy_min if frames else 0, 'energy_max': energy_max,
             'command_drops': bridge.metric(2), 'invalid_commands': bridge.metric(3),
             'late_commands': bridge.metric(4), 'scheduler_overflows': bridge.metric(5),
             'composer_skipped_ticks': composer.skipped_ticks,
@@ -616,7 +671,7 @@ def main():
             capture.release()
         if detector:
             detector.close()
-        if cv2:
+        if cv2 and not args.no_window:
             cv2.destroyAllWindows()
 
     if diag_jsonl is not None and diag_jsonl.is_file():

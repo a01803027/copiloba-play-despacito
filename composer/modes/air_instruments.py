@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from math import hypot, isfinite
 
 from ..brain import Event, KICK_MIN_GAP_FRAMES, MOVE_HIT_CUSHION_FRAMES, RATE
-from ..features import clamp
+from ..features import Features, clamp
 from ..procedural import degree_to_midi
 from .instruments import PRESET_DRUMS_STUDIO, PRESET_ELECTRIC_GUITAR, PRESET_GRAND_PIANO, PRESET_STEEL_GUITAR
 
@@ -67,6 +67,24 @@ class AirPose:
         nose = point(0)
         face = clamp((nose[1] - cy) / scale, -1.10, -0.18) if nose else -0.48
         return cls(timestamp, (cx, cy), (sx, scale), tuple(hands), feet, face)
+
+    def features(self, previous, points):
+        heights = [clamp(0.75 - 0.55 * h[1]) if h else 0.0 for h in self.hands]
+        speeds = [0.0, 0.0]
+        vertical = [0.0, 0.0]
+        if previous and 0 < (dt := self.timestamp - previous.timestamp) <= 0.25:
+            for i, (hand, old) in enumerate(zip(self.hands, previous.hands)):
+                if hand and old:
+                    speed = hypot(hand[0] - old[0], hand[1] - old[1]) / dt
+                    if speed <= 18.0:
+                        speeds[i] = speed
+                        vertical[i] = (old[1] - hand[1]) / dt
+        hip_x = (points[23][0] + points[24][0]) * 0.5
+        shoulder_x = (points[11][0] + points[12][0]) * 0.5
+        lean = clamp((shoulder_x - hip_x) / (0.45 * self.scale[0]), -1, 1)
+        return Features(tracked=True, energy=clamp(max(speeds) / 5), left_height=heights[0],
+                        right_height=heights[1], left_speed=speeds[0], right_speed=speeds[1],
+                        left_vy=vertical[0], right_vy=vertical[1], torso_lean=lean)
 
 
 @dataclass(frozen=True)

@@ -265,6 +265,21 @@ class PerformanceController:
         self._sync_song_stem_mutes()
         return f'{PLAY_MODE_LABELS[m]} -> {self.preset}'
 
+    def set_air_instrument(self, instrument):
+        self.set_play_mode('air')
+        self.air_mode.set_instrument(instrument)
+        self.air_mode.next_frame = None
+
+    def set_limb_presets(self, keys, *, direct=False, changed_limbs=None):
+        self.set_play_mode('limbs')
+        self.limbs_mode.direct = direct
+        if changed_limbs is None:
+            self.limbs_mode.reset_direct_gestures()
+        self.limbs_mode.reset_direct_limbs(range(4) if changed_limbs is None else changed_limbs)
+        self.limbs_mode.limb_keys = list(keys)
+        self.limbs_mode.presets_dirty = True
+        self.limbs_mode.next_frame = None
+
     def cycle_play_mode(self, step: int = 1) -> str:
         idx = self.active_modes.index(self.play_mode)
         return self.set_play_mode(self.active_modes[(idx + step) % len(self.active_modes)])
@@ -367,6 +382,9 @@ class PerformanceController:
             lead_limb: int | None = 1
             chord_limb: int | None = 0
         elif self.play_mode == 'limbs':
+            if self.limbs_mode.direct:
+                events.extend(self.limbs_mode.direct_events(features, frame, pose))
+                return events
             if features.tracked and features.body_bpm_confidence >= 0.48 and not self.band.tempo_lock:
                 self.band._peak_bpm_conf = features.body_bpm_confidence
                 self.band._peak_bpm = features.body_bpm
@@ -416,7 +434,8 @@ class PerformanceController:
             return self.remix_mode.controls(features, self.band.bpm, self.band.beat_active)
         if self.play_mode == 'limbs':
             base_ctrl = self.limbs_mode.controls(features, self.band.bpm)
-            out = self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=True)
+            out = base_ctrl if self.limbs_mode.direct else self.core_conductor.enrich_controls(
+                base_ctrl, features, drum_boost=True)
         elif self.play_mode == 'air':
             base_ctrl = self.air_mode.controls(features, self.band.bpm)
             out = self.core_conductor.enrich_controls(base_ctrl, features, drum_boost=True)

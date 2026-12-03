@@ -659,9 +659,9 @@ class StaiMpuPoseTracker:
         poses = self._infer_poses(image_bgr, max_poses=1)
         return poses[0] if poses else None
 
-    def process_all(self, image_bgr, timestamp_s: float) -> list[list[tuple[float, float, float, float]]]:
+    def process_all(self, image_bgr, timestamp_s: float, max_poses: int = 4) -> list[list[tuple[float, float, float, float]]]:
         del timestamp_s
-        return self._infer_poses(image_bgr, max_poses=8)
+        return self._infer_poses(image_bgr, max_poses=max_poses)
 
     def draw(self, image_bgr, points, min_visibility: float = 0.5, glitch_indices: set[int] | None = None):
         return draw_shared_skeleton(image_bgr, points, min_visibility=min_visibility, glitch_indices=glitch_indices)
@@ -772,9 +772,9 @@ class TfliteMoveNetPoseTracker:
         poses = self._infer_poses(image_bgr, max_poses=1)
         return poses[0] if poses else None
 
-    def process_all(self, image_bgr, timestamp_s: float) -> list[list[tuple[float, float, float, float]]]:
+    def process_all(self, image_bgr, timestamp_s: float, max_poses: int = 4) -> list[list[tuple[float, float, float, float]]]:
         del timestamp_s
-        return self._infer_poses(image_bgr, max_poses=8)
+        return self._infer_poses(image_bgr, max_poses=max_poses)
 
     def draw(self, image_bgr, points, min_visibility: float = 0.5, glitch_indices: set[int] | None = None):
         return draw_shared_skeleton(image_bgr, points, min_visibility=min_visibility, glitch_indices=glitch_indices)

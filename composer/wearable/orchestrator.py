@@ -379,6 +379,12 @@ class LedShirtOrchestrator:
             )
         )
 
+    def standby(self):
+        self.transport.send_state(encode_off())
+        self._was_tracked = False
+        self._last_sent_lr = None
+        self._env_l = self._env_r = 0.0
+
     def close(self) -> None:
         self.transport.close()
 

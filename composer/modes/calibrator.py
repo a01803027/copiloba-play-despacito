@@ -12,6 +12,7 @@ Fixes monocular torso-foreshortening & walk-back floor-latching illusions WITHOU
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 import math
 from ..features import Features, clamp
 
@@ -25,6 +26,7 @@ class BodyExpressionCalibrator:
     def reset(self) -> None:
         self._last_ts: float | None = None
         self._ref_scale: float | None = None
+        self._leg_source = None
         self._leg_pos: list[tuple[float, float] | None] = [None, None]
         self._y_hist: list[deque[tuple[float, float]]] = [deque(maxlen=90), deque(maxlen=90)]
         self._recent_lift: list[float] = [0.0, 0.0]
@@ -70,6 +72,13 @@ class BodyExpressionCalibrator:
         use_ankles = ankles_ok[0] and ankles_ok[1]
         idxs = (27, 28) if use_ankles else (25, 26)
         oks = ankles_ok if use_ankles else knees_ok
+        if idxs != self._leg_source:
+            # Never compare a newly visible knee to the previous ankle's floor.
+            self._leg_source = idxs
+            self._leg_pos = [None, None]
+            self._recent_lift = [0.0, 0.0]
+            for history in self._y_hist:
+                history.clear()
 
         fys: list[float | None] = [None, None]
         true_spds = [0.0, 0.0]
@@ -152,13 +161,7 @@ class BodyExpressionCalibrator:
                     continue
             clean_moves.append(mv)
 
-        data = features.to_dict()
-        data['left_leg_lift'] = true_lifts[0]
-        data['right_leg_lift'] = true_lifts[1]
-        data['left_leg_speed'] = true_spds[0]
-        data['right_leg_speed'] = true_spds[1]
-        data['leg_energy'] = self._smooth_leg_e
-        data['energy'] = self._smooth_energy
-        data['stillness'] = 1.0 - self._smooth_energy
-        data['moves'] = tuple(clean_moves)
-        return Features(**data)
+        return replace(features, left_leg_lift=true_lifts[0], right_leg_lift=true_lifts[1],
+                       left_leg_speed=true_spds[0], right_leg_speed=true_spds[1],
+                       legs_visible=legs_vis, leg_energy=self._smooth_leg_e, energy=self._smooth_energy,
+                       stillness=1.0 - self._smooth_energy, moves=tuple(clean_moves))

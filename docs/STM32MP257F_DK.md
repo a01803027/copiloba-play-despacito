@@ -224,13 +224,30 @@ CV-DAW's C++20 `StemWorker` stores all 4 stereo stems compactly in `int16` (`4×
      --song songs/sunset_groove \
      --pose-backend stai-npu \
      --npu-model /usr/local/x-linux-ai/pose-estimation/models/yolov8n_pose/yolov8n_256_quant_pt_uf_pose_coco-st.nb \
-     --gstreamer "v4l2src device=/dev/video7 ! image/jpeg,width=320,height=240,framerate=30/1 ! jpegdec ! videoconvert ! video/x-raw,format=BGR ! queue max-size-buffers=1 leaky=downstream ! appsink drop=true max-buffers=1 sync=false" \
+     --gstreamer "v4l2src device=/dev/video7 ! video/x-raw,format=YUY2,width=320,height=240,framerate=30/1 ! videoconvert ! video/x-raw,format=BGR ! queue max-size-buffers=1 leaky=downstream ! appsink drop=true max-buffers=1 sync=false" \
      --alsa-device plughw:0,0 --period-frames 256 --alsa-periods 3 \
      --no-window
    ```
    *(Swap `--alsa-device plughw:0,0` for `--alsa-device default --alsa-periods 4` when playing over a Bluetooth A2DP speaker, or add `--no-stretch-stems` to lock the track to its native studio BPM.)*
 
 ---
+
+## HDMI touch menu
+
+From the board's Weston session, run `./scripts/run_stm32_ui.sh` in the repository.
+From SSH on the configured DK, use:
+
+```sh
+cd /home/root/cv-daw
+XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-0 ./scripts/run_stm32_ui.sh
+```
+
+The launcher uses GTK3 via PyGObject, NumPy, the YOLOv8n pose model, raw YUY2 from
+`/dev/video7` at 320×240/30 fps, HDMI ALSA at 256 frames × 3 periods and the BLE
+shirt. GTK and Python run on CPU 0. The engine requests FIFO priority 90 on CPU 1.
+Supply backend overrides after the script name, for example `--wearable off`.
+Close any earlier camera/audio session before starting it. Escape exits the menu
+and closes the control pipe so the backend releases the camera, NPU and DSP.
 
 ## Step 8 — Board Troubleshooting Cheat Sheet
 

@@ -77,7 +77,7 @@ class InstrumentsAndModesTests(unittest.TestCase):
         ctrl = PerformanceController()
         handle_window_key(ord('m'), ctrl)
         self.assertEqual(ctrl.play_mode, 'limbs')
-        allowed = {'nylon_guitar', 'electric_guitar', 'drums', 'rhodes', 'synth'}
+        allowed = {'nylon_guitar', 'electric_guitar', 'drums', 'rhodes', 'synth', 'marimba'}
         for _ in range(len(allowed)):
             ctrl.cycle_single_limb(0)
             self.assertIn(ctrl.limbs_mode.limb_keys[0], allowed)

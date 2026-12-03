@@ -15,7 +15,8 @@ namespace cv_daw {
 
 inline constexpr uint32_t sample_rate = 48000;
 inline constexpr uint32_t block_frames = 128;
-inline constexpr uint32_t max_preset_id = 24;
+inline constexpr uint32_t marimba_preset = 25;
+inline constexpr uint32_t max_preset_id = marimba_preset;
 #ifndef CV_DAW_VOICES_PER_LIMB
 #define CV_DAW_VOICES_PER_LIMB 12
 #endif
@@ -504,6 +505,10 @@ struct Voice {
             filt_depth = 4400.f * velocity;
             filt_decay = 0.99928f;
             filt_res = 0.90f;
+        } else if (preset == marimba_preset) {
+            // A struck bar rings down from the attack without a held sustain.
+            envelope.configure(2.f, 710.f, 0.f, 180.f);
+            max_age = 2 * sample_rate;
         } else if (preset == 18) {
             // Studio Grand Piano: percussive wooden hammer-felt attack + key-scaled string decay
             float key_decay_ms = std::clamp(3800.f * std::exp2(-(float(n) - 36.f) / 22.f), 420.f, 4500.f);
@@ -961,6 +966,17 @@ struct Voice {
             if (phase2 >= 1.f) phase2 -= 1.f;
             phase3 += std::min(inc * 3.98f, 0.45f);
             if (phase3 >= 1.f) phase3 -= 1.f;
+        } else if (preset_id == marimba_preset) {
+            const float inc = std::min(increment * bend_ratio, 0.45f);
+            const float body = tables.oscillator(phase, band, true);
+            const float mallet = tables.oscillator(phase2, band, true) * mod_env;
+            const float bar = (body + 0.5f * gain * mallet) * env * gain * 0.33f;
+            out = {bar, bar};
+            mod_env *= 0.99955f;
+            phase += inc;
+            phase2 += std::min(4.f * inc, 0.45f);
+            if (phase >= 1.f) phase -= 1.f;
+            if (phase2 >= 1.f) phase2 -= 1.f;
         } else if (preset_id == 18) {
             // Studio Grand Piano: percussive wooden hammer-felt knock + 3-string stretched unison partials!
             float inc = std::min(increment * bend_ratio, 0.45f);

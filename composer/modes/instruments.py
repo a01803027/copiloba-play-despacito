@@ -18,6 +18,7 @@ PRESET_STEEL_GUITAR = 20
 PRESET_ELECTRIC_GUITAR = 21
 PRESET_ELECTRIC_BASS = 22
 PRESET_UPRIGHT_BASS = 23
+PRESET_MARIMBA = 25
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ INSTRUMENTS: dict[str, InstrumentSpec] = {
     'electric_guitar': InstrumentSpec('electric_guitar', 'Electric Tube Guitar', 'Elec Gtr', PRESET_ELECTRIC_GUITAR, 'guitar', 55, True),
     'drums': InstrumentSpec('drums', 'Studio Acoustic Drums', 'Drums', PRESET_DRUMS_STUDIO, 'drums', 36, False),
     'rhodes': InstrumentSpec('rhodes', 'Studio Rhodes Keys', 'Rhodes', PRESET_RHODES_KEYS, 'piano', 55, True),
+    'marimba': InstrumentSpec('marimba', 'Marimba', 'Marimba', PRESET_MARIMBA, 'mallet', 55, False),
     'synth': InstrumentSpec('synth', 'Prophet Synth Lead', 'Synth', PRESET_SUPERSAW_LEAD, 'synth', 60, False),
 }
 

@@ -21,6 +21,8 @@ from .instruments import INSTRUMENTS, INSTRUMENT_ORDER, LIMB_RIGS, InstrumentSpe
 
 # Consonant chord-pentatonic scale degree offsets (eliminates harsh half-step b9 rubs against chords!).
 _CONSONANT_MELODY_DEGREES: tuple[int, ...] = (0, 2, 4, 6, 7, 9, 11, 14)
+_DIRECT_HOLD_SECONDS = {'piano': 0.95, 'guitar': 1.2, 'synth': 0.55}
+_ARM_DRUM_ZONES = ((38, 48, 49), (42, 45, 51))  # Low to high strike starts
 
 
 class LimbMapperMode:
@@ -31,6 +33,9 @@ class LimbMapperMode:
         self.rig_index = 0
         self.limb_keys: list[str] = list(parse_limb_assignment(limb_spec) if limb_spec else LIMB_RIGS[0].limbs)
         self.presets_dirty = True
+        self.direct = False
+        self._direct_releases = {}
+        self.reset_direct_gestures()
 
         self._prev_zone: list[int] = [-1, -1]
         self._zone_anchor: list[float | None] = [None, None]
@@ -48,6 +53,85 @@ class LimbMapperMode:
         self.chord_degree = style.progression[0].degree
         self.current_chord: ChordSpec = style.progression[0]
         self.current_chord_name = self.current_chord.name
+
+    def reset_direct_gestures(self):
+        self._arm_peak = [None, None]
+        self._arm_bottom = [None, None]
+        self._foot_planted = [False, False]
+        self._last_pose_time = None
+
+    def reset_direct_limbs(self, limbs):
+        for limb in limbs:
+            if limb < 2:
+                self._arm_peak[limb] = self._arm_bottom[limb] = None
+            else:
+                self._foot_planted[limb - 2] = False
+        self._direct_releases = {key: due for key, due in self._direct_releases.items()
+                                 if key[0] not in limbs}
+
+    def direct_events(self, features, frame, pose):
+        """One articulated note per deliberate touchscreen-assigned limb gesture."""
+        events = self.preset_events() if self.presets_dirty else []
+        for key, due in tuple(self._direct_releases.items()):
+            if due <= frame:
+                limb, note = key
+                events.append(Event(limb, 1, note, 0.0, 0))
+                del self._direct_releases[key]
+        if pose is None or not features.tracked:
+            self.reset_direct_gestures()
+            return events
+        if pose.timestamp == self._last_pose_time:
+            return events
+        if self._last_pose_time is not None and pose.timestamp - self._last_pose_time > 0.20:
+            self.reset_direct_gestures()
+        self._last_pose_time = pose.timestamp
+        strikes = []
+        for i, hand in enumerate(pose.hands):
+            if hand is None:
+                self._arm_peak[i] = self._arm_bottom[i] = None
+                continue
+            y = hand[1]  # shoulder-relative, in torso lengths, down is positive
+            bottom = self._arm_bottom[i]
+            if bottom is not None:
+                self._arm_bottom[i] = max(y, bottom)
+                if self._arm_bottom[i] - y >= 0.18:
+                    self._arm_bottom[i] = None
+                    self._arm_peak[i] = y
+                continue
+            peak = self._arm_peak[i]
+            self._arm_peak[i] = y if peak is None else min(peak, y)
+            down_speed = -(features.left_vy, features.right_vy)[i]
+            if y - self._arm_peak[i] >= 0.22 and down_speed >= 1.10:
+                strikes.append((i, clamp(0.75 - 0.55 * self._arm_peak[i]), down_speed))
+                self._arm_bottom[i] = y
+
+        for i, (lift, speed) in enumerate(((features.left_leg_lift, features.left_leg_speed),
+                                           (features.right_leg_lift, features.right_leg_speed))):
+            if not features.legs_visible:
+                self._foot_planted[i] = False
+            elif lift <= 0.07:
+                self._foot_planted[i] = True
+            elif self._foot_planted[i] and lift >= 0.26 and speed >= 0.55:
+                strikes.append((2 + i, lift, speed))
+                self._foot_planted[i] = False
+
+        hit = frame + MOVE_HIT_CUSHION_FRAMES
+        for limb, height, speed in strikes:
+            spec = INSTRUMENTS[self.limb_keys[limb]]
+            if spec.role == 'drums':
+                if limb < 2:
+                    zone = min(2, int(height * 3))
+                    note = _ARM_DRUM_ZONES[limb][zone]
+                else:
+                    note = 41 if limb == 2 else 36
+            else:
+                index = min(7, int(clamp(height) * 8))
+                note = degree_to_midi(_CONSONANT_MELODY_DEGREES[index], spec.base_octave_midi, self.style.scale)
+            events.append(Event(limb, 0, note, clamp(0.45 + 0.09 * speed, 0.5, 0.90), hit))
+            hold = _DIRECT_HOLD_SECONDS.get(spec.role)
+            if hold is not None:
+                self._direct_releases[limb, note] = hit + int(hold * RATE)
+        return events
 
     @property
     def summary_label(self) -> str:
@@ -294,6 +378,11 @@ class LimbMapperMode:
         return events
 
     def controls(self, features: Features, bpm: float) -> dict:
+        if self.direct:
+            return dict(bpm=bpm, energy=features.energy, cutoff=[13500.0] * 4,
+                        reverb=[0.10] * 4, gain=[0.90 if features.tracked else 0.0] * 4,
+                        bend=[0.0] * 4, pan=[-0.15, 0.15, -0.10, 0.10],
+                        delay_send=0.0, resonance=0.71, sidechain=0.0)
         if not features.tracked:
             return {
                 'bpm': bpm, 'energy': 0.0,

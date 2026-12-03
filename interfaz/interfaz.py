@@ -2,7 +2,12 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 from gi.repository import Gtk, Gdk, GdkPixbuf, GLib
+import json
 import os
+import subprocess
+import sys
+
+import numpy as np
 
 # Carpeta donde guardaras tus PNG (misma carpeta del script)
 ASSETS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -154,8 +159,14 @@ CSS_STYLE = b"""
 
 
 class CopilobaInterfazGtk(Gtk.Window):
-    def __init__(self):
+    def __init__(self, backend, status_fd):
         super().__init__(title="Copiloba Play Despacito")
+        self.backend = backend
+        self.status_buffer = b''
+        self.pending_command = None
+        self.write_watch = None
+        os.set_blocking(backend.stdin.fileno(), False)
+        GLib.io_add_watch(status_fd, GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self._leer_estado)
         self.set_decorated(False)
 
         # Resolucion base 16:9 (1280x720)
@@ -221,7 +232,7 @@ class CopilobaInterfazGtk(Gtk.Window):
 
         self.mostrar_pantalla_inicio()
         self.show_all()
-        self.maximize()
+        self.fullscreen()
 
     # ==========================================
     # CONEXION CON EL BACKEND / MODELO DE VISION
@@ -245,11 +256,32 @@ class CopilobaInterfazGtk(Gtk.Window):
         return False
 
     def enviar_comando(self, tipo, payload):
-        """
-        Punto unico para conectar los comandos de audio/vision de tu equipo.
-        tipo: 'modo_baile', 'modo_instrumento', 'fiesta', 'extremidades', 'detener'
-        """
-        print(f"[COMANDO -> BACKEND] {tipo}: {payload}")
+        self.pending_command = (json.dumps(dict(tipo=tipo, payload=payload)) + '\n').encode()
+        if self.write_watch is None and self._escribir_comando():
+            self.write_watch = GLib.io_add_watch(self.backend.stdin.fileno(), GLib.IO_OUT,
+                                                 self._escribir_comando)
+
+    def _escribir_comando(self, *_):
+        try:
+            os.write(self.backend.stdin.fileno(), self.pending_command)
+        except BlockingIOError:
+            return True
+        except BrokenPipeError:
+            Gtk.main_quit()
+        self.pending_command = None
+        self.write_watch = None
+        return False
+
+    def _leer_estado(self, fd, condicion):
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            Gtk.main_quit()
+            return False
+        lines = (self.status_buffer + chunk).split(b'\n')
+        self.status_buffer = lines.pop()
+        if lines and self.pantalla_actual == 'fiesta':
+            self.actualizar_personas_detectadas(json.loads(lines[-1])['people'])
+        return True
 
     # --- MOTOR DE ESCALADO ---
     def sx(self, ancho):
@@ -448,6 +480,7 @@ class CopilobaInterfazGtk(Gtk.Window):
         self.limpiar_contenido_actual()
         self.pantalla_actual = "fiesta"
         self.fiesta_botones_ui = {}
+        self.enviar_comando("fiesta", dict(self.fiesta_selecciones))
 
         self.current_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.main_box.pack_start(self.current_content, True, True, 0)
@@ -565,6 +598,7 @@ class CopilobaInterfazGtk(Gtk.Window):
         self.limpiar_contenido_actual()
         self.pantalla_actual = "extremidades"
         self.extremidades_botones_ui = {}
+        self.enviar_comando("extremidades", dict(self.extremidades_selecciones))
 
         self.current_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.main_box.pack_start(self.current_content, True, True, 0)
@@ -741,46 +775,17 @@ class CopilobaInterfazGtk(Gtk.Window):
         if n_ch < 4 or w <= 2 or h <= 2:
             return pixbuf
 
-        pixels = pixbuf.get_pixels()
-        min_y, max_y = h, -1
-        min_x, max_x = w, -1
-        for y in range(h):
-            row_start = y * stride
-            alphas = pixels[row_start + 3 : row_start + w * n_ch : n_ch]
-            if max(alphas) > alpha_min:
-                if y < min_y:
-                    min_y = y
-                if y > max_y:
-                    max_y = y
-                for x, a in enumerate(alphas):
-                    if a > alpha_min:
-                        if x < min_x:
-                            min_x = x
-                        break
-                for x in range(w - 1, -1, -1):
-                    if alphas[x] > alpha_min:
-                        if x > max_x:
-                            max_x = x
-                        break
-
-        if max_x < min_x or max_y < min_y:
+        rgba = np.ndarray((h, w, n_ch), np.uint8, buffer=pixbuf.get_pixels(),
+                          strides=(stride, n_ch, 1))
+        mask = rgba[:, :, 3] > alpha_min
+        rows = np.flatnonzero(mask.any(axis=1))
+        if not rows.size:
             return pixbuf
-
-        cw = max_x - min_x + 1
-        ch = max_y - min_y + 1
-        limpio = bytearray(cw * ch * 4)
-        dst = 0
-        for y in range(min_y, max_y + 1):
-            row_start = y * stride + min_x * n_ch
-            for x in range(cw):
-                src = row_start + x * n_ch
-                a = pixels[src + 3]
-                if a > alpha_min:
-                    limpio[dst] = pixels[src]
-                    limpio[dst + 1] = pixels[src + 1]
-                    limpio[dst + 2] = pixels[src + 2]
-                    limpio[dst + 3] = a
-                dst += 4
+        cols = np.flatnonzero(mask.any(axis=0))
+        bounds = np.s_[rows[0]:rows[-1]+1, cols[0]:cols[-1]+1]
+        limpio = rgba[bounds].copy()
+        limpio[~mask[bounds]] = 0
+        ch, cw = limpio.shape[:2]
 
         return GdkPixbuf.Pixbuf.new_from_bytes(
             GLib.Bytes.new(bytes(limpio)),
@@ -838,6 +843,20 @@ class CopilobaInterfazGtk(Gtk.Window):
 
 
 if __name__ == "__main__":
-    win = CopilobaInterfazGtk()
-    win.connect("destroy", Gtk.main_quit)
-    Gtk.main()
+    read_fd, write_fd = os.pipe()
+    try:
+        backend = subprocess.Popen(
+            [sys.executable, '-m', 'composer.app', '--no-window', '--ui-ipc', '--launch-engine',
+             '--ui-status-fd', str(write_fd), *sys.argv[1:]],
+            cwd=os.path.dirname(ASSETS_DIR), stdin=subprocess.PIPE, pass_fds=(write_fd,))
+    finally:
+        os.close(write_fd)
+    try:
+        win = CopilobaInterfazGtk(backend, read_fd)
+        win.connect("destroy", Gtk.main_quit)
+        Gtk.main()
+    finally:
+        backend.stdin.close()
+        backend.wait()
+        os.close(read_fd)
+    sys.exit(backend.returncode)

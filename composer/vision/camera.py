@@ -115,9 +115,12 @@ class LatestCamera:
 class AsyncPoseWorker:
     """Runs PoseLandmarker on a dedicated thread so the 60 Hz musical clock never stalls."""
 
-    def __init__(self, capture, pose_detector, *, multiple=False):
+    def __init__(self, capture, pose_detector, *, multiple=False, paused=False):
         self._capture = capture
-        self._process = pose_detector.process_all if multiple else pose_detector.process
+        self._detector = pose_detector
+        self._config = (paused, multiple, 0.0)
+        self._generation = 0
+        self._wake = threading.Condition()
         self._lock = threading.Lock()
         self._latest = None
         self._seq = 0
@@ -126,19 +129,40 @@ class AsyncPoseWorker:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
 
+    def configure(self, *, paused=False, multiple=False, interval=0.0):
+        with self._wake:
+            self._config = (paused, multiple, interval)
+            self._generation += 1
+            with self._lock:
+                self._latest = None
+            self._wake.notify()
+
     def _run(self):
         while not self._stop.is_set():
+            with self._wake:
+                self._wake.wait_for(lambda: self._stop.is_set() or not self._config[0])
+                if self._stop.is_set():
+                    return
+                generation = self._generation
+                _, multiple, interval = self._config
+            start = time.monotonic()
             try:
                 timestamp, image = self._capture.get()
-                points = self._process(image, timestamp)
+                process = self._detector.process_all if multiple else self._detector.process
+                points = process(image, timestamp)
             except Exception as exc:
-                if not self._stop.is_set():
-                    with self._lock:
-                        self._error = exc
-                break
-            with self._lock:
-                self._seq += 1
-                self._latest = (self._seq, timestamp, image, points)
+                with self._lock:
+                    self._error = exc
+                return
+            with self._wake:
+                if generation != self._generation:
+                    continue
+                with self._lock:
+                    self._seq += 1
+                    self._latest = (self._seq, timestamp, image, points)
+                if interval:
+                    self._wake.wait_for(lambda: self._stop.is_set() or generation != self._generation,
+                                        timeout=max(0, start + interval - time.monotonic()))
 
     def poll(self, last_seq: int):
         with self._lock:
@@ -150,4 +174,6 @@ class AsyncPoseWorker:
 
     def close(self):
         self._stop.set()
+        with self._wake:
+            self._wake.notify()
         self._thread.join(timeout=3)
