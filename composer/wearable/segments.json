@@ -1,0 +1,32 @@
+{
+  "total_leds": 300,
+  "right_first": true,
+  "waist_leds": 26,
+  "right_leds": 110,
+  "chest_leds": 20,
+  "left_leds": 143,
+  "tail_leds": 1,
+  "reverse_left": false,
+  "boundaries": {
+    "waist": [
+      0,
+      26
+    ],
+    "right_arm": [
+      26,
+      136
+    ],
+    "chest": [
+      136,
+      156
+    ],
+    "left_arm": [
+      156,
+      299
+    ],
+    "tail": [
+      299,
+      300
+    ]
+  }
+}

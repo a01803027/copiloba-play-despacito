@@ -251,29 +251,33 @@ Trains the 1D-TCN on `datasets/moves/<label>/*.npz` and exports a `< 100 KB` pur
 
 ---
 
-## 7. Wearable ESP32 WS2812B LED Strip Commands (`composer.wearable`)
+## 7. Wearable ESP32 WS2812 300-LED (5 m) Shirt Commands (`composer.wearable`)
 
-Works over **BLE Low Energy (`Playera_LED_ESP32`, MAC `38:18:2B:8A:F6:AA`, NUS RX `6e400002-b5a3-f393-e0a9-e50e24dcca9e`)** or **USB Serial (`115200` baud)**. Defaults to `--wearable-protocol lr` (`L0..24`/`R0..24`/`OFF`) and `--wearable-mode music` (full-strip beat & audio-reactive pulse). *(Safety reminder: disconnect the 5V power bank wire before plugging ESP32 into PC USB.)*
+Works over **BLE Low Energy (`Playera_LED_ESP32`, MAC `38:18:2B:8A:F6:AA`, NUS RX `6e400002-b5a3-f393-e0a9-e50e24dcca9e`)** or **USB Serial (`115200` baud)** for the full **5 m / 300-LED WS2812** strip (`Waist -> Right Arm -> Chest -> Left Arm -> Lower Left Armpit`). *(Safety reminder: disconnect the 5V power bank wire before plugging ESP32 into PC USB.)*
 
 ```bash
-# 1. Standalone 124-BPM Music Beat-Pulse Showcase (macOS / swap `.venv-mac/bin/python` -> `python3` on STM32):
-.venv-mac/bin/python -m composer.wearable.cli --mode ble --demo
+# 1. Turn ON all 300 LEDs end-to-end (verify full strip & 1.6A power bank scaling):
+.venv-mac/bin/python -m composer.wearable.cli --mode ble --protocol full --all-on
 
-# 2. Turn All LEDs Off Cleanly:
-.venv-mac/bin/python -m composer.wearable.cli --mode ble --off
+# 2. Turn OFF all 300 LEDs immediately:
+.venv-mac/bin/python -m composer.wearable.cli --mode ble --protocol full --off
 
-# 3. Segment Calibration Pattern (requires extended `full` firmware: Red = Left Arm, Green = Chest, Blue = Right Arm):
-.venv-mac/bin/python -m composer.wearable.cli --mode ble --protocol full --leds 25,10,25 --test-segments
+# 3. Interactive 300-LED Segment Calibration Wizard (walk white beacon, mark boundaries, save segments.json):
+.venv-mac/bin/python -m composer.wearable.cli --mode ble --protocol full --calibrate
 
-# 4. Bench Test on Protoboard via USB Serial Cable:
-.venv-mac/bin/python -m composer.wearable.cli --mode serial --port /dev/cu.usbserial-0001 --demo
+# 4. Preview manual 5-zone lengths (Waist,RightArm,Chest,LeftArm,Tail = Yellow/Blue/Green/Red/Purple):
+.venv-mac/bin/python -m composer.wearable.cli --mode ble --protocol full --leds 15,115,35,115,20 --show-segments
 
-# 5. Run Full GTK3 Interface + Synced BLE LED Strip (macOS & STM32):
-.venv-mac/bin/python interfaz/interfaz.py --wearable ble        # macOS
-./scripts/run_stm32_ui.sh                                      # STM32MP257F-DK (BLE on by default)
+# 5. Standalone 124-BPM Beat-Pulse Showcase (swap `.venv-mac/bin/python` -> `python3` on STM32):
+.venv-mac/bin/python -m composer.wearable.cli --mode ble --protocol full --demo
 
-# 6. Run Direct CLI CV-DAW + BLE LED Strip (add `--wearable-mode limb` once sewn onto sleeves):
-.venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --wearable ble
+# 6. Bench Test over USB Serial Cable (Arduino Serial Monitor or CLI):
+.venv-mac/bin/python -m composer.wearable.cli --mode serial --port /dev/cu.usbserial-0001 --calibrate
+
+# 7. Run Full GTK3 Interface + Synced BLE LED Strip (auto-loads saved composer/wearable/segments.json):
+#    Use `--wearable-mode hybrid` for Chest = music rhythm + Arms = limb height + move FX!
+.venv-mac/bin/python interfaz/interfaz.py --wearable ble --wearable-protocol full --wearable-mode hybrid  # macOS
+./scripts/run_stm32_ui.sh --wearable-protocol full --wearable-mode hybrid                                 # STM32MP257F-DK
 ```
 
 ---
@@ -398,7 +402,7 @@ MPLCONFIGDIR=/tmp/mplcache .venv-mac/bin/python -m unittest discover -s tests -v
 | `--strict-alsa` / `--strict-rt` | flags (`False`) | Enforce exclusive hardware ALSA / mandatory `SCHED_FIFO` & `mlockall` |
 | `--wearable` | `off` *(default)*, `ble`, `serial`, `mock` | Stream music- & move-synced commands to the ESP32 WS2812B LED Strip |
 | `--wearable-protocol` | `lr` *(default)*, `full` | `lr` = `L0..24`/`R0..24`/`OFF` (current ESP32 firmware), `full` = `S...`/`FX...`/`CFG` |
-| `--wearable-mode` | `music` *(default)*, `limb` | `music` = full strip pulses with live beat/events/stems, `limb` = per-sleeve arm fill |
+| `--wearable-mode` | `music` *(default)*, `limb`, `hybrid` | `music` = whole strip pulses to beat; `limb` = arm heights; `hybrid` = **chest pulses to music rhythm + arms track limb heights** |
 | `--wearable-leds` | `L,C,R` (`25,10,25`) | LED counts for `Left Arm, Chest, Right Arm` |
 | `--wearable-name` / `--wearable-addr` | `Playera_LED_ESP32` / `38:18:2B:8A:F6:AA` | Target BLE peripheral name or explicit MAC/UUID |
 | `--wearable-port` | str (`None`) | Serial port when `--wearable serial` |

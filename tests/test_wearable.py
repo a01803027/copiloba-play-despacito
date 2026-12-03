@@ -1,8 +1,11 @@
 """Unit tests for the modular BLE Low Energy / Serial ESP32 Wearable LED Shirt (`composer/wearable/`)."""
 from __future__ import annotations
 
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from composer.app import _build_parser
 from composer.features import Features
@@ -11,38 +14,53 @@ from composer.wearable import (
     DEFAULT_DEVICE_MAC,
     DEFAULT_DEVICE_NAME,
     LedShirtOrchestrator,
+    MAX_STRIP_LEDS,
     MockWearableTransport,
     NUS_RX_CHAR_UUID,
     NUS_SERVICE_UUID,
     STYLE_PALETTE_IDS,
     StripConfig,
     create_shirt_orchestrator,
+    encode_all_on,
+    encode_cal_probe,
     encode_config,
     encode_fx,
     encode_left_arm,
     encode_off,
     encode_right_arm,
+    encode_segments,
+    encode_show_segments,
     encode_state_frame,
     encode_test_pattern,
+    encode_total_leds,
 )
+from composer.wearable.cli import run_interactive_calibration
 
 
 class WearableProtocolTests(unittest.TestCase):
     def test_single_ble_packet_budget_and_newline_framing(self):
         cfg = StripConfig.parse('60,30,60')
+        cfg300 = StripConfig.parse('15,115,35,115,20')
+        cfg_worst = StripConfig.from_segments(waist_leds=100, right_leds=100, chest_leds=99, left_leds=1, total_leds=300)
         samples = [
             encode_left_arm(0),
-            encode_left_arm(999, max_leds=150),
+            encode_left_arm(999, max_leds=MAX_STRIP_LEDS),
             encode_right_arm(-5),
-            encode_right_arm(150, max_leds=150),
+            encode_right_arm(300, max_leds=MAX_STRIP_LEDS),
             encode_off(),
+            encode_all_on(99),
+            encode_total_leds(300),
+            encode_cal_probe(299),
+            encode_show_segments(),
             encode_test_pattern(),
             encode_config(cfg),
+            encode_segments(cfg300),
+            encode_segments(cfg_worst),
             encode_state_frame(
-                left_fill=150,
-                right_fill=150,
+                left_fill=300,
+                right_fill=300,
                 energy_0_99=99,
-                palette_id=5,
+                palette_id=9,
                 beat_pulse=True,
             ),
             encode_fx('PL', 1.0),
@@ -73,7 +91,54 @@ class WearableProtocolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             StripConfig.parse('0,10,25')
         with self.assertRaises(ValueError):
-            StripConfig.parse('200,10,25')
+            StripConfig.parse('301,10,25')
+
+    def test_300_led_shirt_segments_boundaries_and_json_roundtrip(self):
+        cfg = StripConfig.parse('15,115,35,115')
+        self.assertTrue(cfg.right_first)
+        self.assertEqual(cfg.total_leds, 300)
+        self.assertEqual(cfg.tail_leds, 20)
+        self.assertEqual(cfg.boundaries, {
+            'waist': (0, 15),
+            'right_arm': (15, 130),
+            'chest': (130, 165),
+            'left_arm': (165, 280),
+            'tail': (280, 300),
+        })
+        self.assertEqual(encode_segments(cfg), 'SEG 15,115,35,115\n')
+        self.assertEqual(encode_total_leds(cfg.total_leds), 'TOT 300\n')
+
+        with tempfile.TemporaryDirectory() as td:
+            p = cfg.save_json(Path(td) / 'segments.json')
+            loaded = StripConfig.load_json(p)
+            self.assertEqual(loaded, cfg)
+
+        # Full-protocol orchestrator sends TOT + SEG (not legacy CFG) for right-first 300-LED shirt!
+        mock_tx = MockWearableTransport()
+        shirt = LedShirtOrchestrator(mock_tx, config=cfg, protocol='full', light_mode='music')
+        self.assertEqual(mock_tx.events, ['TOT 300\n', 'SEG 15,115,35,115\n'])
+        shirt.close()
+
+    def test_interactive_calibration_wizard_marks_segments_and_saves(self):
+        mock_tx = MockWearableTransport()
+        with tempfile.TemporaryDirectory() as td:
+            out_json = Path(td) / 'shirt_segments.json'
+            # Scripted user walk along 300 LEDs: mark Waist=18, Right=138 (len 120), Chest=170 (len 32), Left=285 (len 115)
+            scripted = iter(['18', '1', '138', '2', '170', '3', '285', '4', 'show', 'all 60', 'save', 'off', 'q'])
+            with patch('builtins.input', side_effect=lambda _prompt='': next(scripted)):
+                cfg = run_interactive_calibration(mock_tx, StripConfig.default_300(), out_json)
+
+            self.assertEqual((cfg.waist_leds, cfg.right_leds, cfg.chest_leds, cfg.left_leds, cfg.tail_leds),
+                             (18, 120, 32, 115, 15))
+            self.assertTrue(out_json.is_file())
+            self.assertEqual(StripConfig.load_json(out_json), cfg)
+            self.assertIn('CAL 18\n', mock_tx.events)
+            self.assertIn('SEG 18,120,32,115\n', mock_tx.events)
+            self.assertIn('SHOW\n', mock_tx.events)
+            self.assertIn('ALL 60\n', mock_tx.events)
+            self.assertIn('OFF\n', mock_tx.events)
+            for cmd in mock_tx.events:
+                self.assertLessEqual(len(cmd.encode('ascii')), 20)
 
     def test_nus_uuid_constants_and_legacy_commands(self):
         self.assertEqual(DEFAULT_DEVICE_NAME, 'Playera_LED_ESP32')
@@ -272,6 +337,66 @@ class WearableOrchestratorTests(unittest.TestCase):
         self.assertIn('FX DR,94\n', mock_tx.events)
         # Even with arms down (left_height=0), OVERHEAD_DROP in music mode fills full 25/25!
         self.assertTrue(mock_tx.states[-1].startswith('S25,25,'))
+
+    def test_hybrid_mode_tracks_arms_in_limb_mode_and_chest_with_music_rhythm(self):
+        mock_tx = MockWearableTransport()
+        cfg = StripConfig.parse('26,110,20,143,1')
+        shirt = LedShirtOrchestrator(
+            mock_tx,
+            config=cfg,
+            state_hz=25.0,
+            protocol='full',
+            light_mode='hybrid',
+        )
+        self.assertEqual(mock_tx.events, ['TOT 300\n', 'SEG 26,110,20,143\n'])
+
+        comp = SimpleNamespace(genre_key='disco', tick=0, bpm=122.0, beat_active=True)
+        # Left arm raised 50% (72/143), Right arm raised 100% (110/110), low body energy=0.05.
+        feat = Features(tracked=True, left_height=0.50, right_height=1.00, energy=0.05)
+        shirt.update(feat, comp, now=1.000)
+        self.assertTrue(mock_tx.states[-1].startswith('S72,110,'))
+
+        # Kick drum NOTE_ON event arrives -> Arms STILL follow limb heights (72, 110),
+        # while Chest energy surges into the sharp non-white range AND beat pulse fires (`...,1\n`)!
+        kick_ev = SimpleNamespace(kind=0, limb=3, note=36, value=0.95)
+        shirt.update(feat, comp, now=1.020, events=(kick_ev,))
+        pkt = mock_tx.states[-1]
+        self.assertLessEqual(len(pkt.encode('ascii')), 20)
+        parts = pkt[1:].strip().split(',')
+        self.assertEqual((int(parts[0]), int(parts[1])), (72, 110))
+        self.assertGreaterEqual(int(parts[2]), 24)
+        self.assertLessEqual(int(parts[2]), 36)  # Razor-sharp saturation (no additive RGB white clip!)
+        self.assertIn(int(parts[3]), (1, 3, 4, 5))
+        self.assertEqual(int(parts[4]), 1)
+
+        # Discrete move FX still fire in hybrid mode!
+        f_punch = Features(
+            tracked=True,
+            left_height=0.20,
+            right_height=0.80,
+            moves=(MoveEvent(kind='HARD_PUNCH', side='right', intensity=0.90),),
+        )
+        shirt.update(f_punch, comp, now=1.080)
+        self.assertIn('FX PR,89\n', mock_tx.events)
+
+        # Body Freeze smoothly fades arms + chest down over ~1.1s, then sends OFF\n to black out ALL LEDs!
+        f_freeze = Features(tracked=True, left_height=0.80, right_height=0.80, energy=0.10, body_frozen=True)
+        shirt.update(f_freeze, comp, now=1.200)
+        mid_pkt = mock_tx.states[-1]
+        mid_parts = [int(x) for x in mid_pkt[1:].strip().split(',')]
+        self.assertLess(mid_parts[0], 114)  # Fading down smoothly (not instant cut)
+        self.assertEqual(mid_parts[4], 0)   # No beat flashes while frozen
+        self.assertNotIn('OFF\n', mock_tx.events)
+
+        # Continue frozen past 1.1s -> sends OFF\n exactly once (turns chest + arms completely off!)
+        for step in range(1, 14):
+            shirt.update(f_freeze, comp, now=1.200 + step * 0.12)
+        self.assertEqual(mock_tx.events.count('OFF\n'), 1)
+
+        # Unfreeze -> wakes cleanly back up!
+        shirt.update(feat, comp, now=3.000)
+        wake_parts = [int(x) for x in mock_tx.states[-1][1:].strip().split(',')]
+        self.assertEqual((wake_parts[0], wake_parts[1]), (72, 110))
 
     def test_factory_off_and_app_cli_flags(self):
         self.assertIsNone(create_shirt_orchestrator('off'))

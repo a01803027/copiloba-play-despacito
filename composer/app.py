@@ -281,11 +281,13 @@ def _build_parser():
                    help=f'Dirección MAC/UUID BLE del ESP32 (por defecto: {DEFAULT_DEVICE_MAC})')
     p.add_argument('--wearable-protocol', choices=('lr', 'full'), default='lr',
                    help='Protocolo BLE ESP32: lr = L0..24/R0..24/OFF (firmware actual), full = S.../FX.../CFG')
-    p.add_argument('--wearable-mode', choices=('music', 'limb'), default='music',
-                   help='Modo de luces: music = toda la tira sigue el beat y la música, limb = altura por brazo')
+    p.add_argument('--wearable-mode', choices=('music', 'limb', 'hybrid'), default='music',
+                   help='Modo de luces: music = toda la tira al beat, limb = altura por brazo, hybrid = pecho al ritmo + brazos en modo limb')
     p.add_argument('--wearable-port', default=None, help='Puerto USB Serial para --wearable serial')
-    p.add_argument('--wearable-leds', default='25,10,25',
-                   help='Conteo de LEDs brazo_izq,pecho,brazo_der (por defecto: 25,10,25)')
+    p.add_argument('--wearable-leds', default=None,
+                   help='Conteo de LEDs: 4/5 valores cintura,der,pecho,izq[,cola] (300 LEDs) o 3 valores izq,pecho,der')
+    p.add_argument('--wearable-segments', default=None,
+                   help='Ruta JSON opcional de segmentos calibrados (auto-carga composer/wearable/segments.json si existe)')
     p.add_argument('--wearable-no-reverse-left', action='store_true',
                    help='Desactiva la inversión hombro->muñeca del brazo izquierdo')
     add_linux_audio_options(p)
@@ -447,10 +449,11 @@ def main():
                 serial_port=args.wearable_port,
                 protocol=args.wearable_protocol,
                 light_mode=args.wearable_mode,
+                segments_file=args.wearable_segments,
             )
             print(
                 f'Playera LED activa ({args.wearable.upper()} -> {args.wearable_name} [{args.wearable_addr}], '
-                f'protocol={args.wearable_protocol}, mode={args.wearable_mode}, LEDs={args.wearable_leds})',
+                f'protocol={args.wearable_protocol}, mode={args.wearable_mode}, total={shirt.config.total_leds} LEDs)',
                 flush=True,
             )
 

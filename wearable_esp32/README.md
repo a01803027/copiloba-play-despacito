@@ -1,6 +1,6 @@
 # Playera LED Wearable — Firmware ESP32 (BLE Low Energy + WS2812B)
 
-Esta carpeta contiene el código dedicado del **ESP32 DevKit de 30 pines** que controla la tira continua **WS2812B** montada en la playera (`Brazo Izquierdo -> Pecho/Espalda -> Brazo Derecho`), sincronizada en tiempo real por **Bluetooth Low Energy (BLE — Nordic UART Service)** con la **STM32MP257F-DK** (o tu Mac durante desarrollo).
+Esta carpeta contiene el código dedicado del **ESP32 DevKit de 30 pines** que controla la tira continua **WS2812 de 5 metros / 300 LEDs (`0..299`)** montada en la playera (`Cintura Der -> Brazo Derecho -> Pecho Diagonal -> Brazo Izquierdo -> Axila Izq`), sincronizada en tiempo real por **Bluetooth Low Energy (BLE — Nordic UART Service)** con la **STM32MP257F-DK** (o tu Mac durante desarrollo).
 
 ---
 
@@ -33,21 +33,23 @@ Al encender, el ESP32 anuncia automáticamente por **BLE Low Energy** el nombre 
 
 ---
 
-## 3. Calibración Física al Cortar la Tira WS2812B (Sin Reprogramar)
+## 3. Calibración Interactiva de los 300 LEDs (Sin Reprogramar)
 
-Cuando llegue el rollo WS2812B y midan cuántos LEDs quedan en **Brazo Izquierdo**, **Pecho/Espalda** y **Brazo Derecho** (por defecto `25, 10, 25` = `60` LEDs):
+Tu tira es de **5 metros (`300` LEDs, índices `0..299`)** envuelta desde el ESP32 en la cintura derecha:
+`Cintura (Amarillo) -> Brazo Derecho (Azul) -> Pecho Diagonal (Verde) -> Brazo Izquierdo (Rojo) -> Cola/Axila Izq (Morado)`.
 
-1. Enciende el ESP32 y prueba el demo rítmico (`--protocol lr` por defecto) o el patrón de calibración (`--protocol full`) desde tu Mac o la STM32MP257F-DK:
+1. **Enciende los 300 LEDs completos** (para confirmar alimentación y continuidad) o apágalos todos:
    ```bash
-   python -m composer.wearable.cli --mode ble --demo
-   python -m composer.wearable.cli --mode ble --protocol full --leds 25,10,25 --test-segments
+   python3 -m composer.wearable.cli --mode ble --protocol full --all-on
+   python3 -m composer.wearable.cli --mode ble --protocol full --off
    ```
-   *(O escribe `CFG 25,10,25,1` y luego `TEST` en el Monitor Serie de Arduino).*
-2. Verás:
-   - **Rojo** = Brazo Izquierdo (con punta blanca en la muñeca)
-   - **Verde** = Pecho / Espalda
-   - **Azul** = Brazo Derecho (con punta blanca en la muñeca)
-3. Ajusta `--wearable-leds L,C,R` al lanzar `composer.app` (y actualiza `DEFAULT_LEFT_LEDS`, `DEFAULT_CHEST_LEDS`, `DEFAULT_RIGHT_LEDS` en el `.ino` cuando tengan las medidas definitivas).
+2. **Lanza el asistente interactivo de calibración** mientras alguien usa la playera:
+   ```bash
+   python3 -m composer.wearable.cli --mode ble --protocol full --calibrate
+   ```
+   - Mueve el punto blanco brillante a lo largo de los 300 LEDs escribiendo un número (`0..299`) o `+5`, `+10`, `-5`.
+   - Marca cada frontera con **`1`** (fin cintura), **`2`** (fin brazo derecho), **`3`** (fin pecho), **`4`** (fin brazo izquierdo), **`5`** (total de LEDs) — o escribe `seg w,r,c,l,t` directamente.
+   - Escribe **`show`** para ver los 5 segmentos en color con puntos blancos en cada límite, **`save`** para guardar en `composer/wearable/segments.json`, y **`off`** / **`q`** para apagar los 300 LEDs.
 
 ---
 
@@ -59,7 +61,12 @@ Todos los mensajes terminan en `\n` y ocupan $\le 20$ bytes para viajar en un so
 | :--- | :--- | :--- |
 | `L<idx>\n` | `L18\n` | *(Compatible con diseño base)* Llena brazo izquierdo hasta el LED `18` |
 | `R<idx>\n` | `R22\n` | *(Compatible con diseño base)* Llena brazo derecho hasta el LED `22` |
-| `OFF\n` | `OFF\n` | Apaga toda la tira limpiamente |
+| `OFF\n` | `OFF\n` | Apaga **los 300 LEDs** limpiamente |
+| `ALL <5..99>\n` | `ALL 75\n` | Enciende **toda la tira (300 LEDs)** al brillo indicado (respetando tope `1600 mA`) |
+| `TOT <1..300>\n` | `TOT 300\n` | Fija la longitud activa total de la tira |
+| `SEG <w>,<r>,<c>,<l>\n` | `SEG 15,115,35,115\n` | Fija en vivo las longitudes: Cintura, Brazo Der, Pecho, Brazo Izq (el resto hasta `TOT` es la cola) |
+| `CAL <0..299>\n` | `CAL 142\n` | Modo regla: punto blanco pulsante en el LED `142`, marcas doradas cada 10 LEDs y naranjas cada 50 |
+| `SHOW\n` | `SHOW\n` | Mantiene encendido el mapa de 5 colores (Amarillo/Azul/Verde/Rojo/Morado + puntos blancos) |
 | `S<L>,<R>,<E>,<P>,<B>\n` | `S16,21,78,1,1\n` | Estado musical continuo (~25 Hz): brazos `L/R`, energía `0..99`, paleta del género `0..5` (`Ambient/House/LoFi/Latin/Synthwave/DnB`), y pulso `B=1` exacto en cada beat del BPM |
 | `FX PL,<int>\n` / `FX PR,<int>\n` | `FX PR,95\n` | **Hard Punch Izq / Der**: Cometa explosivo del pecho hacia el puño |
 | `FX WL,<int>\n` / `FX WR,<int>\n` | `FX WL,92\n` | **Arm Wave L→R / R→L**: Ola líquida arcoíris viajando de muñeca a muñeca pasando por el pecho |
