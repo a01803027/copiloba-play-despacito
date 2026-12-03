@@ -63,46 +63,41 @@ Between trigger moves, your entire body continuously automates studio mix parame
 
 ---
 
-## 4. Musical Styles & Genre-Authentic Drum Kits
+## 4. Estilos musicales y kits
 
-Styles are modular JSON blueprints in `composer/styles/presets/` (drop a new `.json` file there and it is discovered automatically).
+Los estilos se descubren al cargar los JSON de `composer/styles/presets/`
+y `composer/modes/band_presets/`.
 
-| Key | Style | BPM Range (Default) | Synth Presets (Chords / Lead / Bass) | Dedicated C++ Drum Kit (`limb 3`) |
-| :---: | :--- | :---: | :--- | :--- |
-| **`1`** | **Dream Ambient** (`ambient`) | `66–86` (`74`) | Analog Pad (`8`) / Marimba-Bell (`14`) / Moog Sub (`11`) | Kit `17`: Organic Felt Kick & Soft Rim Tap |
-| **`2`** | **Melodic House / Anjuna** (`house`) | `118–130` (`124`) | Analog Pad (`8`) / Melodic Pluck (`13`) / Moog Sub (`11`) | Kit `12`: Club 909 Kick, Layered Clap, Silky Hats |
-| **`3`** | **Lo-Fi / Nu-Jazz** (`lofi`) | `76–92` (`84`) | Studio Rhodes (`9`) / Rhodes (`9`) / Moog Sub (`11`) | Kit `13`: Dusty Boom-Bap Kick, Woody Vinyl Snare |
-| **`4`** | **Latin / Afrobeat** (`latin`) | `94–108` (`100`) | Studio Rhodes (`9`) / Marimba-Nylon (`14`) / Moog Sub (`11`) | Kit `14`: Round Kick, Cross-Stick Rim/Conga, Shaker |
-| **`5`** | **Retro Synthwave / 80s** (`synthwave`) | `106–122` (`114`) | Analog Pad (`8`) / Prophet Supersaw (`10`) / Moog Sub (`11`) | Kit `15`: Big 80s Kick, Gated LinnDrum Snare |
-| **`6`** | **Liquid Drum & Bass** (`dnb`) | `160–176` (`168`) | Analog Pad (`8`) / Studio Rhodes (`9`) / Moog Sub (`11`) | Kit `16`: Tight Fast Breakbeat Kick & Crisp Snare |
-| **`7`** | **Acoustic Unplugged** (`unplugged`) | `78–110` (`94`) | Grand Piano (`18`) / Nylon Guitar (`19`) / Upright Bass (`23`) | Kit `17`: Organic Felt Kick, Rimshot & Toms |
-| **`8`** | **Live Funk & Rock Band** (`funk_band`) | `98–126` (`112`) | Steel Guitar (`20`) / Electric Guitar (`21`) / Slap Bass (`22`) | Kit `13`: Studio Kick, Snare, Claps (`39`) & Toms |
+| Tecla | Estilo | BPM inicial | Kit |
+| --- | --- | --- | --- |
+| 1 | Lo-Fi / Nu-Jazz | 84 | 13 |
+| 2 | Latin / Afrobeat | 100 | 14 |
+| 3 | Retro Synthwave / 80s | 114 | 15 |
+| 4 | Liquid Drum & Bass | 168 | 16 |
+| 5 | Acoustic Unplugged | 94 | 17 |
 
----
+### Modos de interpretación
 
-## 4.5. Three Selectable Play Modes & Christmas Bell Easter Egg (`composer/modes/`)
+- **Band** conserva la composición generativa y los movimientos personalizados.
+- **Limbs** asigna guitarra nylon, guitarra eléctrica, Rhodes, sintetizador o
+  batería a cualquiera de las cuatro extremidades.
+- **Air** usa seis cuerdas, un piano cromático compartido o una batería con
+  tres alturas por brazo y dos pedales. El HUD muestra el acorde, las notas
+  o las zonas y el último golpe.
+- **Ensemble** usa los controladores Air para guitarra, piano y batería y
+  conserva las congas. Admite cuatro puestos con seguimiento independiente.
 
-Switch anytime in live performance with **`[M]`** (or launch via `--play-mode {band,limbs,air}`):
-
-1. **Mode D — `band` (Full-Body Band Conductor)**: Dance freely across all **8 electronic & acoustic/band styles** (`1`–`8`), with lower-body rhythm gating, upper-body harmony/lead expression, and custom Tier 2 move groove shifts.
-2. **Mode A — `limbs` (4-Limb Instrument Mapper)**: Assign any real instrument (`piano`, `nylon_guitar`, `steel_guitar`, `electric_guitar`, `electric_bass`, `upright_bass`, `drums`, `latin_perc`, `rhodes`, `synth`, `christmas_bells`) independently to **`L_ARM`, `R_ARM`, `L_LEG`, `R_LEG`** via `--limb-presets` or live **`[I]`** (curated rigs) & **`[Z/X/C/V]`** (per-limb cycle), backed by **Smart Harmonic Scale Lock** and wrist-shake guitar vibrato.
-3. **Mode B — `air` (Physical Air Instrument Hero Mode — cycle with `[I]` or `--air-instrument`)**:
-   - **6-String Air Guitar (`guitar`)**: Left hand selects chords along the virtual neck (`I..vi`); Right hand physically strums down or up across 6 glowing on-screen strings (`12–22 ms` sequential string timing, or single-string fingerpicking); leaning torso engages Electric Tube Guitar crunch & string bends; feet play stomp-box Kick & Hat.
-   - **Concert Grand Air Piano (`piano`)**: Studio Grand Piano (`Preset 18`) with Left-Hand bass/5th shells + Right-Hand 2-octave keyboard arc and **Squat Damper Sustain Pedal**.
-   - **Spatial Air Drum Kit (`drums`)**: 6 velocity-sensitive upper-body virtual pads (`Crash 49`, `Ride Bell 51`, `Hi-Hat 42/46`, `Snare 38`, `High Tom 48`, `Floor Tom 41`) + `Right Foot = Kick (36)` & `Left Foot = Handclap/Hat (39/42)`.
-4. **Christmas Bell Easter Egg (`--christmas` or live `[J]` key)**: Layers quarter-note Sleigh Jingle Bells (`MIDI 83`), sparkling Celesta & Sleigh Chimes (`Preset 24`), an 8-note diatonic *"Jingle Bells"* chime hook on celebratory bursts, and falling HUD snow!
-
----
+Consulta el [rediseño del instrumento](INSTRUMENT_REDESIGN.md) para la
+asignación exacta y los ajustes de sensibilidad.
 
 ## 5. C++20 Studio DSP Engine (`realtime/`)
 
 - **Real-Time Guarantees**: Zero heap allocations, zero mutexes, zero syscalls inside `AudioEngine::processBlock()` and `data_callback` (verified by `modules45` RT test). Fixed `128`-frame blocks at `48 kHz` stereo float32.
-- **Expressive Synthesis & Physical Modeling (`Presets 8..24` + Percussion `36..83`)**:
+- **Expressive Synthesis & Physical Modeling (`Presets 8..23` + Percussion `36..70`)**:
   - Exponential analog-curve `Adsr` envelopes & release-first voice stealing (`8` voices/bus on Cortex-A35, `12` on Mac).
   - **Studio Grand Piano (`Preset 18`)**: Filtered wooden hammer-felt knock + 3-string stretched unison partials & key-scaled decay (`0.42–4.5 s`).
   - **Karplus-Strong / Digital Waveguide Strings (`Presets 19..23`, zero heap)**: **Acoustic Nylon Guitar (`19`)**, **Steel-String Guitar (`20`)**, **Electric Clean/Tube-Crunch Guitar (`21`)**, **Electric Fingered/Slap Bass (`22`)**, and **Upright Acoustic Bass (`23`)** with pick-position comb filtering, body resonance, and smooth `limb_pitch_bend` vibrato.
-  - **Christmas Sleigh Bells & Celesta (`Preset 24`)**: Crystalline bell harmonics + 18 Hz sleigh-bell shimmer.
-  - **Expanded Procedural Percussion (`Presets 12..17` on any limb)**: Rimshot (`37`), Multi-Burst Handclap (`39`), Low/Mid/High Toms (`41/45/48`), Crash (`49`), Ride Bell (`51`), 808 Phonk/Funk Cowbell (`56`), Bongo/Conga (`60/61`), Baile Funk Tamborzão (`62`), Phone Chime Beat (`64`), and Sleigh Jingle Bells (`83`).
+  - **Expanded Procedural Percussion (`Presets 12..17` on any limb)**: Rimshot (`37`), Multi-Burst Handclap (`39`), Low/Mid/High Toms (`41/45/48`), Crash (`49`), Ride Bell (`51`), 808 Phonk/Funk Cowbell (`56`), Bongo/Conga (`60/61`), Baile Funk Tamborzão (`62`), Phone Chime Beat (`64`), and Shaker de maracas (`70`).
   - **Per-Voice Resonant Filter Envelopes** (`CytomicSvf` + velocity-sensitive `filt_env`) & **Atmospheric Shimmer Swell** (`MIDI 120`).
 - **Studio Mixing & Mastering Chain**:
   - `210–240 Hz` high-pass mud carve + `PresenceEq` midrange clarity boost on Chords & Lead.
@@ -119,7 +114,7 @@ Switch anytime in live performance with **`[M]`** (or launch via `--play-mode {b
 - **Transport**: **BLE Low Energy Nordic UART Service (`NUS`)** advertising as `CV-DAW-SHIRT` (`WriteWithoutResponse`, `< 12 ms` latency, auto-reconnect + automatic `CFG` restore on power-cycle) via BlueZ D-Bus on **STM32MP257F-DK** and CoreBluetooth on **macOS**, plus simultaneous `115200` USB Serial support for protoboard testing.
 - **Music & Choreography Sync (`LedShirtOrchestrator`)**:
   - **Exact Quarter-Note Beat Pulses (`B=1`)**: Locked to `composer.tick // 4` so the chest core flashes in exact phase with the C++ drum kick/BPM and ripples outward into the shoulders.
-  - **6 Genre Color Palettes (`0..5`)**: Automatically switches shirt colors when changing styles (`1` Ambient Cyan/Violet, `2` House Gold/Magenta/Cyan, `3` Lo-Fi Warm Amber/Rose, `4` Latin Coral/Emerald, `5` Synthwave Neon Pink/Cyber Blue, `6` DnB Electric Lime/Ice).
+  - **Paletas por género**: Cambia la paleta según el estilo.
   - **Continuous Arm Fill + 120 FPS Choreography FX**: Maps `left_height` / `right_height` symmetrically from shoulder → wrist (`reverse_left=True` default, legacy `L<idx>\n` / `R<idx>\n` / `OFF\n` compatible) and fires instant 120 FPS shaders for `HARD_PUNCH` (`FX PL`/`PR` comet), `ARM_WAVE` (`FX WL`/`WR` wrist-to-wrist wave), `DOUBLE_ARM_RISE` (`FX UP` aurora), `OVERHEAD_DROP`/`JUMP_HIT`/`SQUAT_RISE` (`FX DR` burst), `ARMS_CROSS_CUT` (`FX XC` dimmed arms + deep chest heartbeat), `BODY_FREEZE` (`FX FR` ice sparkles), `KNEE_STOMP` (`FX KL`/`KR`), and custom Tier 2 ML/DTW dance moves (`FX CU` prismatic spiral).
   - **Live Segment Calibration (Zero Reflash)**: `CFG <left>,<chest>,<right>,<revLeft>\n` + `TEST\n` lights **Red = Left Arm**, **Green = Chest**, **Blue = Right Arm** (with white wrist tips) to calibrate exact LED counts once the physical strip is cut.
 
@@ -130,11 +125,10 @@ Switch anytime in live performance with **`[M]`** (or launch via `--play-mode {b
 ### Live Keyboard Shortcuts (OpenCV Window)
 | Key | Action |
 | :--- | :--- |
-| **`1` – `8`** | Jump directly to style (`1–6` Electronic/Groove + **`7` Acoustic Unplugged**, **`8` Live Funk & Rock Band**) |
+| **1–5** | Selecciona un estilo disponible. |
 | **`M`** | Cycle Play Mode (`FULL-BODY BAND` $\rightarrow$ `4-LIMB MAPPER` $\rightarrow$ `AIR INSTRUMENT`) |
 | **`I`** | Cycle active **Air Instrument** (`Guitar` / `Piano` / `Drums`) or **4-Limb Rig** |
 | **`Z / X / C / V`** | Swap individual instrument on `Left Arm` / `Right Arm` / `Left Leg` / `Right Leg` (enters `limbs` mode) |
-| **`J`** | Toggle **Christmas Bell Easter Egg** (`Sleigh Bells + Celesta + Snow`) ON / OFF |
 | **`N` / `]`** or **`P` / `[`** | Next / previous musical style |
 | **`Space` / `B`** | Toggle backing drum beat ON / OFF |
 | **`T`** | Lock / unlock automatic body BPM sync |
@@ -153,12 +147,11 @@ Switch anytime in live performance with **`[M]`** (or launch via `--play-mode {b
   ```bash
   .venv-mac/bin/python ml/train_move_net.py --data datasets/moves --out models/dance_tcn.npz
   ```
-- **Live Camera Performance (Modes, Instruments, Christmas Easter Egg & BLE LED Shirt)**:
+- **Live Camera Performance (Modes, Instruments & BLE LED Shirt)**:
   ```bash
   .venv-mac/bin/python -m composer.app --mode camera --style unplugged --launch-engine
-  .venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument guitar --style funk_band --launch-engine
+  .venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument guitar --style unplugged --launch-engine
   .venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets piano,electric_guitar,electric_bass,drums --launch-engine
-  .venv-mac/bin/python -m composer.app --mode camera --style unplugged --christmas --launch-engine --wearable ble
   ```
 - **Wearable LED Shirt Calibration & Standalone 124-BPM Lightshow Demo**:
   ```bash
@@ -167,7 +160,7 @@ Switch anytime in live performance with **`[M]`** (or launch via `--play-mode {b
   ```
 - **Live Diagnostic Flight Recorder** (captures synchronized live CoreAudio `.wav`, per-frame `.jsonl` telemetry, and automatic `_report.md` with spectral balance, correlations, landmark visibility, and detected move counts):
   ```bash
-  .venv-mac/bin/python -m composer.app --mode camera --style house --launch-engine --diagnose 30
+  .venv-mac/bin/python -m composer.app --mode camera --style lofi --launch-engine --diagnose 30
   ```
 - **Re-analyze an existing session**:
   ```bash
@@ -200,7 +193,6 @@ Switch anytime in live performance with **`[M]`** (or launch via `--play-mode {b
 | **2026-11-25** | **Multi-Scale Time/Posture Tolerance & Moves Lab Diagnostics**: Added `StaiMpuPoseTracker` + `--export-tflite-int8` for STM32MP257F-DK; upgraded DTW (`composer/moves/dtw.py`) & TCN (`tcn_runtime.py`) with multi-scale speed querying (`0.72×`, `1.0×`, `1.35×`), auto-adapted active move durations, posture-centered trajectory normalization, and intra-class threshold calibration; added Moves Lab flight recorder (`--diagnose`, `--audit-dataset`, `--threshold`, `[Space]` Attempt Marker, `[u]` Undo Last Clip) in `composer/moves/lab_diagnose.py`. |
 | **2026-11-25** | **Modular BLE Low Energy Wearable WS2812B LED Shirt (`composer/wearable/` + `wearable_esp32/`)**: Added non-blocking BLE NUS (`bleak`) & USB Serial (`pyserial`) transport, `<= 20`-byte ASCII protocol (`L/R/OFF/S/FX/CFG/TEST`), `LedShirtOrchestrator` synced to `composer.tick // 4` BPM beats, 6 genre palettes & all Tier 1/Tier 2 moves, standalone calibration CLI (`composer.wearable.cli`), `--wearable*` flags in `composer.app` & `composer.moves.lab`, and 120 FPS FastLED + `BLEDevice` ESP32 firmware (`wearable_esp32/playera_led_esp32/playera_led_esp32.ino`) with `1.6 A` power-bank protection. |
 | **2026-11-26** | **Dual-Channel Move Priority, Two-Tier Punches, Lower-Body Rhythm Engine & Multi-Bar Custom Move Director**: Upgraded `MoveArbiter` v2 (`composer/moves/arbiter.py`) with independent Upper/Lower channels, `0.55–0.75 s` temporal spotlight locks, and Tier 2 Intent Shielding; split punches into deadzone / quantized `LIGHT_PUNCH` percussion / exaggerated `HARD_PUNCH` stabs; added sensitive `FOOT_STEP` detection, lower-body BPM priority (`composer/rhythm.py`), and sparse/minimal drum & bass gating when feet stay planted (`composer/brain.py`); converted custom Tier 2 moves into a 3-bar Groove & Section Director (`CHORUS`/`DROP` + 3 harmonic/rhythmic groove flavors + continuous `tier2_anticipation`). |
-| **2026-11-30** | **Real Acoustic/Band Instruments, Selectable Play Modes (Band / 4-Limb Mapper / Air) & Christmas Easter Egg**: Added zero-heap C++20 Grand Piano (`18`), Karplus-Strong Nylon/Steel/Electric Guitars (`19..21`), Electric Slap & Upright Basses (`22..23`), Christmas Sleigh Bells & Celesta (`24`), and 12 procedural percussion voices (`37..83`, including Phonk Cowbell `56`, Tamborzão `62`, Phone Chime `64`, Sleigh Bells `83`); added `unplugged` & `funk_band` styles, `PerformanceController` (`composer/modes/`) supporting live-toggleable Mode D (`band`), Mode A (`limbs`), Mode B (`air`: 6-String Air Guitar, Air Grand Piano + Squat Sustain, Spatial Air Drums), and `[J]` / `--christmas` Easter Egg. |
 | **2026-11-30** | **Floor-Calibrated Anti-Phantom-Beat Gate, Full-Core Expressivity (Head/Shoulders/Torso/Hips), Harmonized 4-Limb Band & High-Impact Drum Bus**: Added `BodyExpressionCalibrator` (`composer/modes/calibrator.py`) eliminating 2D torso-foreshortening false leg energy & phantom stomps when feet stay planted; gated idle automatic drum loops when `rhythm_intent < 0.22`; added `CoreBodyConductor` (`composer/modes/core_conductor.py`) so Head nods/tilts, Shoulder shimmies/shrugs, Torso leans/twists, and Hip sways/bounces actively generate melodies, dyads, chord chucks, claps, congas, and groove bass across all modes; upgraded `LimbMapperMode` with gentle 8-zone harmonic gliding & duet harmony; boosted C++20 drum transient drive, Maple/909 kick & snare punch, and `>2 kHz` studio filter brilliance. |
 
 ## Remezcla, bucles y calificación en STM32
@@ -215,18 +207,8 @@ La profundidad y las manos quedan fuera de la cinemática musical de remezcla.
 
 ### Ensamble de cámara
 
-Cada músico recibe un número y un instrumento. El valor inicial es cuatro personas. Con `--ensemble-players 8` se habilitan ocho puestos. Al entrar juntos, el orden inicial de izquierda a derecha en la vista espejo es guitarra, batería, maracas, bajo, piano, congas, cencerro y cascabeles. Pulsa el número del puesto y luego **I** para recorrer los instrumentos. Si el instrumento elegido ya tiene músico, los dos intercambian su instrumento.
-
-- **Guitarra y bajo.** Elige el acorde con la altura de la mano izquierda y rasguea con la derecha.
-- **Batería y congas.** Golpea hacia abajo. Cada mano y altura selecciona un parche o plato.
-- **Maracas y cascabeles.** Sacude las manos horizontal o verticalmente.
-- **Piano.** Golpea hacia abajo con cualquiera de las manos. Su posición lateral elige la tecla dentro de la escala.
-- **Cencerro.** Marca el ritmo con golpes descendentes.
-
-El seguimiento predice el desplazamiento del torso y reserva el puesto durante 0.85 s de oclusión. Un cruce prolongado puede intercambiar identidades. La cámara y el modo vídeo usan MediaPipe multipose. El modo de una persona sigue disponible con MoveNet en STM32.
-
-```bash
-.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-players 8 --launch-engine
-```
-
-Para guardar la mezcla estéreo, añade `--live-record artifacts/ensayo.wav`. Usa un nombre distinto por sesión. **Q** finaliza la grabación. Para ensayar el audio sin cámara, usa `--mode mock --seconds 10` con el mismo modo de juego.
+Configura de uno a cuatro puestos con `--ensemble-players`. La asignación por
+defecto es congas, guitarra, piano y batería. Pulsa el número del puesto y
+**I** para recorrer o intercambiar instrumentos. El seguimiento conserva el
+puesto durante 0.85 s de oclusión. Un cruce prolongado puede intercambiar
+identidades. La ruta con cámara o vídeo usa MediaPipe multipose.

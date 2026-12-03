@@ -50,9 +50,8 @@ def degree_note(degree, base=48, scale=SCALE):
 
 
 class Composer:
-    preset = 'Dream Ambient'
 
-    def __init__(self, seed=7, genre='ambient', tempo_lock=False):
+    def __init__(self, seed=7, genre=None, tempo_lock=False):
         self.random = random.Random(seed)
         self.profile: StyleBlueprint = get_style(genre)
         self.genre_key = self.profile.key
@@ -698,7 +697,7 @@ class Composer:
             slot = self.tick % 16
             bar_idx = self.tick // 16
             self.bar_in_cycle = bar_idx % 4
-            chord_period = 32 if p.key == 'ambient' else 16
+            chord_period = 16
             phrase_id = self.tick // chord_period
             cg_now = self.custom_groove_active
             cg_flavor = self.custom_groove_flavor if cg_now else -1

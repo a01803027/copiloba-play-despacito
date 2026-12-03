@@ -14,7 +14,9 @@ from .diagnose import write_report
 from .features import FeatureExtractor, Features, mock_features
 from .ipc import Bridge
 from .modes import AIR_INSTRUMENTS, EXTENDED_STYLE_ORDER, PLAY_MODES, PerformanceController
+from .modes.air_instruments import AirPose, AirSettings, demo_landmarks
 from .modes.ensemble import Ensemble
+from .modes.instruments import parse_limb_assignment
 from .moves import CANONICAL_JOINTS
 from .tracker import PoseTracker
 from .recorder import SessionRecorder
@@ -118,18 +120,21 @@ def add_linux_audio_options(parser):
 def _build_parser():
     p = argparse.ArgumentParser(description='CV-DAW — Instrumento musical interactivo por movimientos y danza')
     p.add_argument('--mode', choices=('mock', 'camera', 'video'), default='camera')
-    p.add_argument('--genre', '--style', dest='genre', choices=EXTENDED_STYLE_ORDER, default='house',
-                   help='Estilo inicial (1-8 o N/P en vivo; incluye unplugged y funk_band)')
+    p.add_argument('--genre', '--style', dest='genre', choices=EXTENDED_STYLE_ORDER, default=EXTENDED_STYLE_ORDER[0],
+                   help='Estilo inicial; N/P cambia en vivo')
     p.add_argument('--play-mode', choices=(*PLAY_MODES, 'ensemble'), default='band',
-                   help='Modo de juego: band (banda cuerpo completo), limbs (instrumento por extremidad), air (Air Guitar/Piano/Drums), ensemble (hasta ocho personas)')
-    p.add_argument('--ensemble-players', type=int, choices=range(1, 9), default=4,
-                   help='Número máximo de personas en ensamble (1-8, por defecto 4)')
+                   help='Modo de juego: band (banda cuerpo completo), limbs (instrumento por extremidad), air (Air Guitar/Piano/Drums), ensemble (hasta cuatro personas)')
+    p.add_argument('--ensemble-players', type=int, choices=range(1, 5), default=4,
+                   help='Número máximo de personas en ensamble (1-4, por defecto 4)')
     p.add_argument('--limb-presets', default=None,
-                   help='Instrumentos L_ARM,R_ARM,L_LEG,R_LEG para --play-mode limbs (ej. piano,electric_guitar,electric_bass,drums)')
+                   help='Instrumentos L_ARM,R_ARM,L_LEG,R_LEG para --play-mode limbs (ej. nylon_guitar,electric_guitar,synth,drums)')
     p.add_argument('--air-instrument', choices=AIR_INSTRUMENTS, default='guitar',
                    help='Instrumento principal para --play-mode air (guitar, piano, drums)')
-    p.add_argument('--christmas', action='store_true',
-                   help='Activa Easter Egg navideño (Cascabeles + Celesta; también con tecla J en vivo)')
+    p.add_argument('--ensemble-instruments', help='Instrumentos por puesto: congas,guitar,piano,drums (sin repetir)')
+    p.add_argument('--piano-width', type=float, default=2.4, help='Ancho del piano en longitudes de torso (1-4)')
+    p.add_argument('--piano-octaves', type=int, choices=range(1, 5), default=3)
+    p.add_argument('--air-sensitivity', type=float, default=1.0, help='Sensibilidad de gesto Air y ensamble (0.5-2)')
+    p.add_argument('--air-diagnostics', action='store_true', help='Muestra la ultima cuerda disparada')
     p.add_argument('--video', type=Path)
     p.add_argument('--camera', type=int, default=None, help='Índice de cámara (por defecto webcam integrada)')
     p.add_argument('--gstreamer', type=str, default=None, help='Pipeline GStreamer opcional (e.g. STM32MP257F-DK CSI/V4L2)')
@@ -185,6 +190,17 @@ def main():
     parser = _build_parser()
     args = parser.parse_args()
     multiplayer = args.play_mode == 'ensemble'
+    if not 1.0 <= args.piano_width <= 4.0 or not 0.5 <= args.air_sensitivity <= 2.0:
+        parser.error('--piano-width admite 1-4 y --air-sensitivity admite 0.5-2')
+    settings = AirSettings(args.piano_width, args.piano_octaves, args.air_sensitivity, args.air_diagnostics)
+    assignments = args.ensemble_instruments.split(',') if args.ensemble_instruments else None
+    if assignments is not None:
+        assignments = [role.strip().lower() for role in assignments]
+    if args.limb_presets is not None:
+        try:
+            parse_limb_assignment(args.limb_presets)
+        except ValueError as exc:
+            parser.error(str(exc))
     if multiplayer and args.mode != 'mock' and args.pose_backend not in ('auto', 'mediapipe'):
         parser.error('ensemble requiere MediaPipe para detectar varias personas')
     if args.inference_width is None:
@@ -234,9 +250,13 @@ def main():
         play_mode='band' if multiplayer else args.play_mode,
         limb_presets=args.limb_presets,
         air_instrument=args.air_instrument,
-        christmas=args.christmas,
+        air_settings=settings,
     )
-    ensemble = Ensemble(composer.band.profile, composer.bpm, args.ensemble_players) if multiplayer else None
+    try:
+        ensemble = Ensemble(composer.band.profile, composer.bpm, args.ensemble_players,
+                            assignments=assignments, settings=settings) if multiplayer else None
+    except ValueError as exc:
+        parser.error(str(exc))
     extractor = FeatureExtractor(tcn_model_path=tcn_path, dtw_dir=args.dtw_dir) if not ensemble else None
     flash_state = {'move': ('', 0.0)}
     report: dict = {}
@@ -304,17 +324,19 @@ def main():
             cv2.namedWindow('CV-DAW Studio', cv2.WINDOW_NORMAL)
             cv2.resizeWindow('CV-DAW Studio', 960, 720)
         if ensemble:
-            print(f'[ENSEMBLE] Hasta {len(ensemble.players)} personas. [1-8] puesto, [I] instrumento, [Q] salir.', flush=True)
+            print(f'[ENSEMBLE] Hasta {len(ensemble.players)} personas. [1-4] puesto, [I] instrumento, [Q] salir.', flush=True)
         else:
             print(
                 f'[{composer.mode_badge}] {composer.preset} ({composer.bpm:.0f} BPM) — '
-                f'[1-8] estilo, [M] modo (Band/Limbs/Air), [I] instrumento/rig, [Z/X/C/V] extremidad, [J] Xmas, [q] salir.',
+                f'[1-{len(EXTENDED_STYLE_ORDER)}] estilo, [M] modo (Band/Limbs/Air), [I] instrumento/rig, [Z/X/C/V] extremidad, [q] salir.',
                 flush=True,
             )
 
         last_pose_seq = 0
         last_features = Features(tracked=False) if ensemble else extractor.missing()
         last_points = None
+        air_pose = None
+        mirror = args.mode == 'camera' and not args.no_mirror
 
         while not args.seconds or time.monotonic() - started < args.seconds:
             begin = time.monotonic()
@@ -327,6 +349,8 @@ def main():
             if args.mode == 'mock':
                 features = ensemble.demo(elapsed) if ensemble else mock_features(elapsed)
                 is_new_pose = True
+                if composer.play_mode == 'air':
+                    air_pose = AirPose.from_landmarks(demo_landmarks(elapsed), elapsed, 1.0, mirror=True)
             else:
                 if args.mode == 'camera':
                     packet = pose_worker.poll(last_pose_seq)
@@ -344,12 +368,13 @@ def main():
                 if is_new_pose:
                     aspect = image.shape[0] / image.shape[1]
                     if ensemble:
-                        features = ensemble.observe(points, timestamp, aspect)
+                        features = ensemble.observe(points, timestamp, aspect, mirror=mirror)
                         last_points = points[0] if points else None
                     else:
                         last_points = points
+                        air_pose = AirPose.from_landmarks(points, timestamp, aspect, mirror=mirror)
                         torso_visible = points and all(points[i][3] > 0.5 for i in (11, 12, 23, 24))
-                        if torso_visible and any(points[i][3] > 0.5 for i in (15, 16)):
+                        if torso_visible and (composer.play_mode == 'air' or any(points[i][3] > 0.5 for i in (15, 16))):
                             features = extractor.update(
                                 points, timestamp, aspect, bpm_range=composer.bpm_sync_range(),
                             )
@@ -360,16 +385,6 @@ def main():
                         if features.moves and features.active_move_label:
                             flash_state['move'] = (features.active_move_label, time.monotonic() + 0.70)
                     last_features = features
-                    if not args.no_window:
-                        mirror = args.mode == 'camera' and not args.no_mirror
-                        if ensemble:
-                            display = ensemble.draw(cv2, detector, image, mirror)
-                        else:
-                            glitch_idxs = {idx for idx, name in CANONICAL_JOINTS if name in features.glitch_joints}
-                            detector.draw(image, points, glitch_indices=glitch_idxs)
-                            display = cv2.flip(image, 1) if mirror else image
-                            draw_hud(cv2, display, features, composer, flash_state, rec_label)
-                        cv2.imshow('CV-DAW Studio', display)
                 else:
                     features = _clear_one_shots(last_features)
                 if not args.no_window:
@@ -379,7 +394,7 @@ def main():
                         break
 
             frame = bridge.metric(0)
-            events = ensemble.events(frame) if ensemble else composer.update(features, frame, elapsed)
+            events = ensemble.events(frame) if ensemble else composer.update(features, frame, elapsed, pose=air_pose)
             if shirt is not None:
                 shirt.update(features, composer)
             ctrl = ensemble.controls() if ensemble else composer.controls(features)
@@ -387,6 +402,15 @@ def main():
             for event in events:
                 bridge.send(event)
                 notes += event.kind == 0
+            if cv2 is not None and not args.no_window and is_new_pose:
+                if ensemble:
+                    display = ensemble.draw(cv2, detector, image, mirror)
+                else:
+                    glitch_idxs = {idx for idx, name in CANONICAL_JOINTS if name in features.glitch_joints}
+                    detector.draw(image, points, glitch_indices=glitch_idxs)
+                    display = cv2.flip(image, 1) if mirror else image
+                    draw_hud(cv2, display, features, composer, flash_state, rec_label)
+                cv2.imshow('CV-DAW Studio', display)
             if recorder is not None:
                 recorder.record_frame(
                     elapsed_s=elapsed, audio_frame=frame, is_new_pose=is_new_pose,

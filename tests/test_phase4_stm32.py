@@ -14,7 +14,7 @@ from composer.vision import (
 
 class Phase4AudioAndStm32Tests(unittest.TestCase):
     def test_kick_arbitration_prevents_double_flam_kick_flooding(self):
-        brain = Composer(seed=7, genre='house')
+        brain = Composer(seed=7, genre='synthwave')
         brain.update(Features(energy=0.7), 0, 0.0)
 
         # Rapid sequence of 5 left punches spaced 100ms apart (4800 frames) + House 4-on-the-floor sequencer.
@@ -39,7 +39,7 @@ class Phase4AudioAndStm32Tests(unittest.TestCase):
 
     def test_move_hit_latency_is_ultra_low_and_tamed_arm_rise_resonance(self):
         self.assertLessEqual(MOVE_HIT_CUSHION_FRAMES, 192)  # <= 4 ms scheduling cushion
-        brain = Composer(seed=7, genre='house')
+        brain = Composer(seed=7, genre='synthwave')
         brain.update(Features(energy=0.5), 0, 0.0)
 
         # Immediate hit schedules at frame + MOVE_HIT_CUSHION_FRAMES (~3.3ms).
@@ -53,7 +53,7 @@ class Phase4AudioAndStm32Tests(unittest.TestCase):
         self.assertLess(c_up['resonance'] - c_down['resonance'], 0.25)
 
     def test_custom_tier2_dance_move_shifts_groove_and_section_for_next_bars(self):
-        brain = Composer(seed=7, genre='house')
+        brain = Composer(seed=7, genre='synthwave')
         brain.update(Features(energy=0.18, legs_visible=True, leg_energy=0.02), 0, 0.0)
         self.assertFalse(brain.custom_groove_active)
 

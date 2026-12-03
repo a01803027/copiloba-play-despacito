@@ -5,7 +5,7 @@
 La ruta principal es el instrumento de cuatro extremidades. Los golpes en el
 aire disparan notas o percusión y los gestos de mano controlan cada pista.
 Puedes mezclar cuatro pistas de una canción a tempo fijo. El compositor
-Contemporary Ambient sigue disponible en `composer.app`.
+La banda generativa sigue disponible en `composer.app` con Lo-Fi como estilo inicial.
 Los archivos de Mili siguen intactos. También puedes ejecutar su prueba aparte.
 Esta guía es para **macOS Apple Silicon**. No copies aquí los comandos de permisos
 Linux ni uses `sudo` para arrancar el motor.
@@ -470,3 +470,58 @@ ctest --test-dir realtime/build-mac --output-on-failure
 Usa `composer.performance` para remezclar cuatro WAV alineados al mismo BPM.
 Con `CV_DAW_WITH_RUBBERBAND=OFF`, usa stems a tempo fijo. La demo histórica
 de Mili requiere sus dependencias opcionales por separado.
+
+## Prueba local del rediseño de instrumentos
+
+Ejecuta un comando a la vez desde `~/DJ`. Cierra cada sesión con **q** o
+**Ctrl+C** antes de iniciar la siguiente para liberar el IPC del motor.
+
+1. Compila el motor con los cambios locales.
+
+   ```sh
+   cmake --build realtime/build-mac --parallel 4
+   ```
+
+2. Prueba **guitarra Air**. Usa la mano izquierda para seleccionar el acorde y
+   cruza las cuerdas con la derecha. El HUD indica la cuerda que disparaste.
+
+   ```sh
+   .venv-mac/bin/python -m composer.app --mode camera --pose-backend mediapipe --play-mode air --air-instrument guitar --air-diagnostics --launch-engine
+   ```
+
+3. Prueba **piano Air**. Haz un gesto corto hacia abajo, levanta la mano y
+   cruza ambas manos para comprobar el orden de las notas.
+
+   ```sh
+   .venv-mac/bin/python -m composer.app --mode camera --pose-backend mediapipe --play-mode air --air-instrument piano --piano-width 2.4 --piano-octaves 3 --launch-engine
+   ```
+
+4. Prueba **batería Air**. Mantén cuerpo y tobillos visibles. Haz un golpe
+   descendente corto y frena a la altura deseada. Levanta un pie para el pedal.
+
+   ```sh
+   .venv-mac/bin/python -m composer.app --mode camera --pose-backend mediapipe --play-mode air --air-instrument drums --launch-engine
+   ```
+
+5. Prueba **Limbs**. Pulsa **I** para cambiar el rig o **Z/X/C/V** para
+   recorrer los instrumentos de una extremidad.
+
+   ```sh
+   .venv-mac/bin/python -m composer.app --mode camera --pose-backend mediapipe --play-mode limbs --limb-presets nylon_guitar,electric_guitar,rhodes,drums --launch-engine
+   ```
+
+6. Prueba **Ensemble**. Cada músico entra en el encuadre y comprueba su
+   número. Pulsa **1–4** y luego **I** para cambiar su instrumento.
+
+   ```sh
+   .venv-mac/bin/python -m composer.app --mode camera --pose-backend mediapipe --play-mode ensemble --ensemble-players 4 --ensemble-instruments congas,guitar,piano,drums --launch-engine
+   ```
+
+Para ajustar el umbral de movimiento, añade `--air-sensitivity 1.25` si los
+golpes se pierden o `--air-sensitivity 0.8` si se disparan demasiado fácil.
+La [guía del rediseño](docs/INSTRUMENT_REDESIGN.md) contiene el mapa de la batería
+y las pruebas de software. Para ensayar sin cámara ni salida de audio:
+
+```sh
+.venv-mac/bin/python -m composer.app --mode mock --play-mode air --air-instrument drums --launch-engine --offline-audio --no-window --seconds 4 --record artifacts/air-drums.wav
+```

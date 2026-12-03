@@ -112,7 +112,7 @@ struct Assets {
 
         for (unsigned n = 0; n < 24000; ++n) {
             double t = double(n) / sample_rate;
-            double ramp = std::min(1.0, t / 0.0008);  // 0.8 ms crisp transient attack ramp
+            double ramp = std::min(1.0, t / 0.00055);  // Smooth half-millisecond onset.
 
             rng ^= rng << 13;
             rng ^= rng >> 17;
@@ -129,13 +129,14 @@ struct Assets {
             hat_lp += h_lp_a[kit_id] * (hat_hp - hat_lp);
 
             // Studio Kick with chest-thumping sub body + upper-bass knock + crisp beater click
-            kick_phase += 2.0 * std::numbers::pi * (k_lo[kit_id] + k_hi[kit_id] * std::exp(-48.0 * t)) / sample_rate;
-            double kick_body = std::sin(kick_phase) * std::exp(-k_dec[kit_id] * t);
-            double kick_punch = 0.42 * std::sin(2.0 * std::numbers::pi * 118.0 * t) * std::exp(-34.0 * t);
-            double click_amt = (kit_id == 1 ? 0.24 : 0.38);
+            kick_phase += 2.0 * std::numbers::pi * (k_lo[kit_id] + k_hi[kit_id] * std::exp(-63.0 * t)) / sample_rate;
+            double kick_body = std::sin(kick_phase) * std::exp(-0.84 * k_dec[kit_id] * t);
+            double kick_punch = 0.44 * std::sin(2.0 * std::numbers::pi * 126.0 * t) * std::exp(-43.0 * t);
+            double click_amt = (kit_id == 1 ? 0.38 : 0.51);
+            double beater = click_amt * (0.72 * click_lp + 0.28 * hp1) * std::exp(-220.0 * t);
             double kick = ramp
                 * (kit_id == 5 ? 0.90 : 0.96)
-                * std::tanh(k_drv[kit_id] * (kick_body + kick_punch + click_amt * click_lp * std::exp(-260.0 * t)));
+                * std::tanh(k_drv[kit_id] * (kick_body + kick_punch + beater));
 
             // Punchy Snare / Clap / Acoustic Wood Snare tailored to genre
             double snare = 0.0;
@@ -167,11 +168,16 @@ struct Assets {
                 snare = ramp * 0.92 * std::tanh(1.50 * (body + 0.75 * snare_lp * std::exp(-s_dec[kit_id] * t)));
             }
 
+            // Add a brief wire snap and a damped rim mode before bounding sample peaks.
+            double snap = (0.44 * click_lp + 0.13 * std::sin(2.0 * std::numbers::pi * 920.0 * t))
+                * std::exp(-130.0 * t);
+            snare = 0.97 * std::tanh(1.34 * snare + ramp * snap);
+
             // Crisp Studio Hi-Hat / Shaker with metallic air
             double metal = 0.48 * std::sin(2.0 * std::numbers::pi * 3620.0 * t) * std::sin(2.0 * std::numbers::pi * 5170.0 * t)
                          + 0.38 * std::sin(2.0 * std::numbers::pi * 6810.0 * t);
             double hat_mix = (kit_id == 2) ? (0.80 * hat_lp + 0.22 * metal) : (0.52 * hat_lp + 0.44 * metal);
-            double hat = ramp * std::tanh(1.25 * hat_mix) * std::exp(-h_dec[kit_id] * t) * 0.82;
+            double hat = ramp * std::tanh(1.40 * hat_mix + 0.25 * hp1 * std::exp(-140.0 * t)) * std::exp(-h_dec[kit_id] * t) * 0.95;
 
             // Warm minor-9th chord stab
             double stab = ramp * (

@@ -96,7 +96,7 @@ class LedShirtOrchestrator:
         beat_hit = False
         palette_id = 1
         if composer is not None:
-            palette_id = STYLE_PALETTE_IDS.get(getattr(composer, 'genre_key', 'house'), 1)
+            palette_id = STYLE_PALETTE_IDS.get(getattr(composer, 'genre_key', 'lofi'), STYLE_PALETTE_IDS['lofi'])
             tick = int(getattr(composer, 'tick', 0))
             beat_idx = tick // 4
             if self._last_beat_idx is None:

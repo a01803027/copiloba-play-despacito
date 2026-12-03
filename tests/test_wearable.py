@@ -147,13 +147,13 @@ class WearableOrchestratorTests(unittest.TestCase):
         mock_tx = MockWearableTransport()
         shirt = LedShirtOrchestrator(mock_tx, state_hz=25.0)
         mock_tx.events.clear()
-        comp = SimpleNamespace(genre_key='house', tick=0, beat_active=True)
+        comp = SimpleNamespace(genre_key='lofi', tick=0, beat_active=True)
 
         # Enter X-Cross DJ breakdown: triggers FX XC once and dims arm fills to 20%.
         f_cross = Features(tracked=True, left_height=1.0, right_height=1.0, energy=0.5, arms_crossed=True)
         shirt.update(f_cross, comp, now=5.00)
         self.assertIn('FX XC,89\n', mock_tx.events)
-        self.assertEqual(mock_tx.states[-1], 'S5,5,50,1,0\n')
+        self.assertEqual(mock_tx.states[-1], 'S5,5,50,2,0\n')
 
         # Beat ticks while crossed do NOT fire beat flashes.
         comp.tick = 4

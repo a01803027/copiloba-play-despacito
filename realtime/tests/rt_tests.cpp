@@ -402,7 +402,7 @@ int main() {
         CHECK(local->telemetry.invalid_commands.load() == 0);
     }
 
-    // 13. Real Acoustic/Band Instruments (Presets 18..24) & Expanded Percussion (37..83) with zero allocs
+    // 13. Real Acoustic/Band Instruments (Presets 18..23) & Expanded Percussion (37..70) with zero allocs
     {
         auto local = std::make_unique<SharedMemory>();
         auto bus = std::make_unique<StemBus>();
@@ -415,18 +415,18 @@ int main() {
         AudioEngine e(*local, *tables, kit, *bus);
 
         // Verify Grand Piano (18), Nylon Guitar (19), Steel Guitar (20), Electric Guitar (21),
-        // Electric/Slap Bass (22), Upright Bass (23), and Christmas Sleigh Bells & Celesta (24).
-        for (uint8_t pid = 18; pid <= 24; ++pid) {
+        // Electric/Slap Bass (22), Upright Bass (23).
+        for (uint8_t pid = 18; pid <= 23; ++pid) {
             LimbID limb = LimbID(pid % 3);
             CHECK(local->commands.try_push({limb, EventType::PRESET_CHANGE, pid, 0, 0.f, 0}));
             CHECK(local->commands.try_push({limb, EventType::NOTE_ON, uint8_t(40 + (pid - 18) * 5), 0, 0.88f, 0}));
         }
         // Verify Drum Kit assigned to ANY limb + all new percussion articulations (including Cowbell 56,
-        // Tamborzao 62, Phone Beat 64, and Sleigh Bells 83).
+        // Tamborzao 62, Phone Beat 64, and Maracas 70).
         CHECK(local->commands.try_push({LimbID::R_LEG, EventType::PRESET_CHANGE, 14, 0, 0.f, 0}));
         for (uint8_t p_note : {uint8_t(37), uint8_t(39), uint8_t(41), uint8_t(45), uint8_t(48),
                                uint8_t(51), uint8_t(56), uint8_t(60), uint8_t(61), uint8_t(62),
-                               uint8_t(64), uint8_t(83)}) {
+                               uint8_t(64), uint8_t(70)}) {
             CHECK(local->commands.try_push({LimbID::R_LEG, EventType::NOTE_ON, p_note, 0, 0.90f, 0}));
         }
 

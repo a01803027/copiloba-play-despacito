@@ -334,7 +334,7 @@ struct Voice {
     static bool is_procedural_percussion(uint8_t n) noexcept {
         return n == 37 || n == 39 || n == 41 || n == 45 || n == 48
             || n == 49 || n == 51 || n == 56 || n == 60 || n == 61
-            || n == 62 || n == 64 || n == 70 || n == 83;
+            || n == 62 || n == 64 || n == 70;
     }
 
     void start(
@@ -354,7 +354,7 @@ struct Voice {
         age = 0;
         increment = tables.increments[n];
         band = uint8_t(tables.band_for(increment));
-        gain = velocity;
+        gain = is_drum_kit ? velocity * (0.65f + 0.35f * velocity) : velocity;
         preset_id = uint8_t(preset);
         drum = (preset == 6 || preset == 7) ? uint8_t(preset - 5) : 0;
         noise = 1234567u + uint32_t(n) * 2654435761u;
@@ -400,8 +400,8 @@ struct Voice {
             } else if (n == 46 || n == 39 || n == 56 || n == 64) {
                 envelope.configure(0.8f, 195.f, 0.08f, 180.f);
                 max_age = uint32_t(0.32f * sample_rate);
-            } else if (n == 49 || n == 51 || n == 83) {
-                envelope.configure(1.5f, 520.f, 0.04f, 320.f);
+            } else if (n == 49 || n == 51) {
+                envelope.configure(0.75f, 490.f, 0.025f, 300.f);
                 max_age = uint32_t(0.80f * sample_rate);
                 phase3 = 0.f;
                 mod_env = 0.f;
@@ -539,15 +539,6 @@ struct Voice {
                 filt_decay = 0.9996f;
                 filt_res = 0.85f;
             }
-        } else if (preset == 24) {
-            // Christmas Sleigh Bells & Celesta Chimes (Festive Easter Egg!)
-            envelope.configure(1.8f, 1150.f, 0.10f, 480.f);
-            max_age = uint32_t(2.6f * sample_rate);
-            use_vfilt = true;
-            filt_base = 2800.f;
-            filt_depth = 6200.f * velocity;
-            filt_decay = 0.99955f;
-            filt_res = 0.88f;
         } else {
             envelope.configure(3.f, 80.f, 0.55f, 120.f);
             max_age = 2 * sample_rate;
@@ -646,7 +637,7 @@ struct Voice {
             // Expanded Real-Time Procedural Studio Percussion & Custom Move Beats (zero heap allocs):
             //   37: Rimshot, 39: Handclap, 41/45/48: Toms, 49: Crash, 51: Ride Bell,
             //   56: 808 Phonk/Funk Cowbell, 60/61: Bongo/Conga, 62: Baile Funk Tamborzao,
-            //   64: Phone Chime Beat, 83: Christmas Sleigh Jingle Bells!
+            //   64: Phone Chime Beat.
             float t = float(age) / float(sample_rate);
             noise ^= noise << 13;
             noise ^= noise >> 17;
@@ -654,28 +645,27 @@ struct Voice {
             float w1 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
 
             if (proc_perc == 49 || proc_perc == 51) {
+                const bool ride = proc_perc == 51;
                 noise ^= noise << 13;
                 noise ^= noise >> 17;
                 noise ^= noise << 5;
-                float w2 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
-                phase3 += 0.40f * (w1 - phase3);
-                mod_env += 0.40f * (w2 - mod_env);
-                float metal = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
-                if (proc_perc == 51) {
-                    // Ride Cymbal Bell: clear tuned bell ping + silky cymbal wash
-                    float bell = tables.oscillator(phase4, 0, true) * std::exp(-14.f * t) * 0.65f;
-                    phase4 += 880.f / float(sample_rate);
-                    if (phase4 >= 1.f) phase4 -= 1.f;
-                    float scale = env * gain * 0.42f;
-                    out = {(bell + phase3 * 0.22f + metal * 0.32f) * scale, (bell + mod_env * 0.22f - metal * 0.32f) * scale};
-                } else {
-                    float scale = env * gain * 0.38f;
-                    out = {(phase3 * 0.38f + metal * 0.36f) * scale, (mod_env * 0.38f - metal * 0.36f) * scale};
-                }
+                const float w2 = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
+                phase3 += 0.30f * (w1 - phase3);
+                mod_env += 0.30f * (w2 - mod_env);
+                const float edge = std::exp(-95.f * t);
+                const float wash = (1.f - std::exp(-80.f * t)) * std::exp(-(ride ? 6.f : 4.5f) * t);
+                const float metal = tables.oscillator(phase, 0, true) * tables.oscillator(phase2, 0, true);
+                const float ping = tables.oscillator(phase4, 0, true) * std::exp(-17.f * t) * (ride ? 0.58f : 0.15f);
+                const float core = ping + 0.29f * metal * wash;
+                const float scale = env * gain * 0.54f;
+                out = {(core + (w1 - phase3) * (0.54f * edge + 0.32f * wash)) * scale,
+                       (core + (w2 - mod_env) * (0.54f * edge + 0.32f * wash)) * scale};
                 phase += 0.072f;
-                if (phase >= 1.f) phase -= 1.f;
                 phase2 += 0.113f;
+                phase4 += (ride ? 940.f : 1710.f) / float(sample_rate);
+                if (phase >= 1.f) phase -= 1.f;
                 if (phase2 >= 1.f) phase2 -= 1.f;
+                if (phase4 >= 1.f) phase4 -= 1.f;
             } else if (proc_perc == 37) {
                 // Crisp Woody Side-Stick / Rim Click
                 float wood = (0.62f * tables.oscillator(phase, 0, true) + 0.38f * tables.oscillator(phase2, 0, true))
@@ -696,16 +686,22 @@ struct Voice {
                 float v = std::tanh(1.9f * bp * (b1 + b2 + b3)) * env * gain * 0.66f;
                 out = {v, v * 0.94f};
             } else if (proc_perc == 41 || proc_perc == 45 || proc_perc == 48) {
-                // Studio Low / Mid / High Toms
-                float base_hz = (proc_perc == 41) ? 88.f : ((proc_perc == 45) ? 128.f : 176.f);
-                float hz = base_hz * (1.f + 0.72f * std::exp(-32.f * t));
-                float head = tables.oscillator(phase, 0, true) * std::exp(-10.f * t);
-                float stick = w1 * std::exp(-150.f * t) * 0.28f;
-                float pan_bias = (proc_perc == 48) ? -0.25f : ((proc_perc == 41) ? 0.25f : 0.f);
-                float v = std::tanh(1.65f * (head + stick)) * env * gain * 0.74f;
-                out = {v * (1.f - pan_bias * 0.4f), v * (1.f + pan_bias * 0.4f)};
+                // Damped fundamental and inharmonic membrane modes.
+                const float base = proc_perc == 41 ? 80.f : (proc_perc == 45 ? 120.f : 166.f);
+                const float hz = base * (1.f + 0.24f * std::exp(-58.f * t));
+                const float head = 0.75f * tables.oscillator(phase, 0, true) * std::exp(-8.f * t);
+                const float membrane = 0.24f * tables.oscillator(phase2, 0, true) * std::exp(-19.f * t)
+                    + 0.12f * tables.oscillator(phase4, 0, true) * std::exp(-33.f * t);
+                body_z1 += 0.25f * (w1 - body_z1);
+                const float stick = (w1 - body_z1) * std::exp(-145.f * t) * (0.16f + 0.23f * gain);
+                const float value = std::tanh(1.35f * (head + membrane + stick)) * env * gain * 0.91f;
+                out = {value, value};
                 phase += hz / float(sample_rate);
+                phase2 += 1.59f * hz / float(sample_rate);
+                phase4 += 2.14f * hz / float(sample_rate);
                 if (phase >= 1.f) phase -= 1.f;
+                if (phase2 >= 1.f) phase2 -= 1.f;
+                if (phase4 >= 1.f) phase4 -= 1.f;
             } else if (proc_perc == 56) {
                 // Classic 808 Phonk / Baile Funk Tuned Cowbell (540 Hz + 800 Hz metallic saturation!)
                 float sq1 = (phase < 0.5f) ? 1.f : -1.f;
@@ -747,22 +743,6 @@ struct Voice {
                 const float grains = (age < 240 || (age >= 420 && age < 720)) ? 1.f : 0.42f;
                 const float shake = (w1 - mod_env) * grains * env * gain * 0.42f;
                 out = {shake, shake};
-            } else if (proc_perc == 83) {
-                // Christmas Sleigh Jingle Bells ("ching-a-ling" double-shake metallic cluster!)
-                float shake = std::exp(-34.f * t) + ((t >= 0.055f) ? 0.68f * std::exp(-26.f * (t - 0.055f)) : 0.f);
-                float b1 = tables.oscillator(phase, 0, true);
-                float b2 = tables.oscillator(phase2, 0, true);
-                float b3 = tables.oscillator(phase4, 0, true);
-                body_z1 += 0.55f * (w1 - body_z1);
-                float air = w1 - body_z1;
-                float jingle = (0.34f * b1 + 0.30f * b2 + 0.26f * b3 + 0.32f * air) * shake * env * gain * 0.34f;
-                out = {jingle, -jingle * 0.85f};
-                phase += 2960.f / float(sample_rate);
-                if (phase >= 1.f) phase -= 1.f;
-                phase2 += 3951.f / float(sample_rate);
-                if (phase2 >= 1.f) phase2 -= 1.f;
-                phase4 += 5274.f / float(sample_rate);
-                if (phase4 >= 1.f) phase4 -= 1.f;
             }
         } else if (preset_id == 8) {
             // Warm Analog Unison Pad: lush stereo detuned saw/tri blend with gentle blooming filter.
@@ -974,38 +954,6 @@ struct Voice {
                 float scale = env * gain * 0.35f;
                 out = {sig * scale, r_str * scale};
             }
-        } else if (preset_id == 24) {
-            // Christmas Sleigh Bells & Celesta Chimes: sparkling bell harmonics + festive sleigh shimmer!
-            float inc = std::min(increment * bend_ratio, 0.45f);
-            float t = float(age) / float(sample_rate);
-            mod_env *= 0.99935f;
-            filt_env *= filt_decay;
-
-            unsigned b4 = tables.band_for(std::min(inc * 4.0f, 0.45f));
-            float fundamental = tables.oscillator(phase, band, true);
-            float octave = tables.oscillator(phase2, band, true) * 0.35f;
-            float bell_tine = tables.oscillator(phase3, b4, true) * (0.52f * mod_env * mod_env);
-
-            noise ^= noise << 13;
-            noise ^= noise >> 17;
-            noise ^= noise << 5;
-            float w = float(noise >> 8) * (2.f / 16777216.f) - 1.f;
-            body_z1 += 0.52f * (w - body_z1);
-            float jingle_mod = 0.5f + 0.5f * std::sin(2.f * float(std::numbers::pi) * 18.f * t);
-            float sleigh_air = (w - body_z1) * std::exp(-7.5f * t) * jingle_mod * 0.18f;
-
-            float scale = env * gain * 0.30f;
-            out = {
-                (fundamental + octave + bell_tine + sleigh_air) * scale,
-                (fundamental + octave * 0.85f - bell_tine * 0.70f - sleigh_air * 0.80f) * scale,
-            };
-
-            phase += inc;
-            if (phase >= 1.f) phase -= 1.f;
-            phase2 += std::min(inc * 2.001f, 0.45f);
-            if (phase2 >= 1.f) phase2 -= 1.f;
-            phase3 += std::min(inc * 4.008f, 0.45f);
-            if (phase3 >= 1.f) phase3 -= 1.f;
         } else {
             float value = tables.oscillator(phase, band, is_sine) * env * gain * 0.18f;
             out = {value, value};

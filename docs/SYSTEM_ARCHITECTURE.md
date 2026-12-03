@@ -5,7 +5,8 @@
 `python -m composer.app` abre el instrumento generativo. Un trabajador de
 visión entrega la última pose al bucle musical de 60 Hz. La cinemática 2D
 alimenta el reconocimiento de gestos, el árbitro de movimientos y el compositor.
-El enrutador aplica el modo band, limbs o air antes de publicar los eventos.
+El enrutador aplica band, limbs o air antes de publicar los eventos. Ensemble
+usa los controladores Air por participante y publica en la misma cola.
 Los cuatro buses, los controles y la rejilla de audio pasan por la memoria
 compartida POSIX ABI v3 de 4544 bytes.
 
@@ -86,7 +87,7 @@ FLOW, STACCATO, IDLE. `--delegate` es el delegado opcional del modelo temporal.
 La heurística es el modo base. El seguimiento de rebote es optativo y la
 canción mantiene su BPM explícito por defecto.
 
-## Demo generativa Contemporary Ambient
+## Compositor generativo
 
 La persona no selecciona cada nota. Su movimiento cambia las condiciones de una
 composición: cuánta actividad tiene, qué tan abierta o tensa resulta, qué registro
@@ -196,16 +197,21 @@ puede subirlo una octava. Una semilla fija (7 por defecto) controla las pequeña
 variaciones: el mismo flujo de características y tiempo produce la misma partitura.
 Esto es una primera gramática musical, no una garantía de calidad estética.
 
-## Instrumentos iniciales
+## Instrumentos y buses
 
-Se usan cuatro buses existentes: acorde senoidal, motivo de saw filtrado, kick y
-hi-hat. Los sonidos se generan/cargan antes de reproducir. Hay ocho voces por bus,
-con robo determinista de la más antigua cuando se llena. Las envolventes actuales
-limitan las notas a unos dos segundos más release; el preset es ambiental con
-pulsos y espacios, no un sintetizador de pads de duración ilimitada.
+El motor reserva cuatro buses con 12 voces por bus en Mac y ocho por bus
+en Cortex-A35. Ensemble fija guitarra en bus 0, piano en bus 1, congas en
+bus 2 y batería en bus 3. Cada instrumento ocupa un bus único y cada puesto
+mantiene su propia pose, historial de golpes y calibración. La capacidad para
+cuatro puestos se comprobó con poses sintéticas. Sigue pendiente la prueba
+con cuatro personas y cámara.
 
-Los cuatro stems y Rubber Band siguen siendo opcionales. No son necesarios para
-comprobar la composición y se desactivan en el primer build de Mac.
+Air convierte hombros, caderas, muñecas y tobillos a coordenadas comunes
+en 2D. La guitarra y el piano usan la posición espacial. La batería usa
+brazo anatómico, altura y frenado. Los kits comparten el DSP de percusión
+en cualquier bus. El motor mantiene las reservas de voces, el ABI v3 y la
+protección de salida existente. Los stems y Rubber Band siguen siendo
+opcionales.
 
 ## Comunicación y tiempo
 

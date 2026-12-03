@@ -136,7 +136,7 @@ python3 -m composer.app \
   --mode camera \
   --pose-backend stai-npu \
   --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1" \
-  --style house \
+  --style lofi \
   --launch-engine \
   --alsa-device plughw:0,0 \
   --period-frames 256 \
@@ -191,7 +191,7 @@ python3 -m composer.app \
   --mode camera \
   --pose-backend stai-npu \
   --gstreamer "v4l2src device=/dev/video0 ! video/x-raw,width=640,height=480,framerate=30/1 ! videoconvert ! appsink drop=true max-buffers=1" \
-  --style house \
+  --style lofi \
   --launch-engine \
   --alsa-device plughw:0,0 \
   --period-frames 256 \

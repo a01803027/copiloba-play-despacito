@@ -403,9 +403,9 @@ public:
                     bus.r = filters_[l][1].next(bus.r).low;
                 }
                 if (is_drum_bus) {
-                    // Studio Drum Bus Analog Punch: preserves crisp 3-15 kHz snap + chest-thumping transient weight!
-                    bus.l = soft_clip(bus.l * 1.48f) * 1.12f;
-                    bus.r = soft_clip(bus.r * 1.48f) * 1.12f;
+                    // Bound stacked hits while leaving headroom for the other three buses.
+                    bus.l = soft_clip(bus.l * 1.58f) * 1.04f;
+                    bus.r = soft_clip(bus.r * 1.58f) * 1.04f;
                 }
 
                 // Carve sub-bass mud + add studio presence EQ & chorus on melodic/harmonic presets

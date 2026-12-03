@@ -20,15 +20,15 @@ En macOS reproduce por **CoreAudio**; en Linux ARM64 (Raspberry Pi 5 / STM32) us
 
 ```sh
 source .venv-mac/bin/activate
-python -m composer.app --mode camera --style house --launch-engine
+python -m composer.app --mode camera --style lofi --launch-engine
 ```
 
 - Cambia entre los 6 estilos musicales con **`1`–`6`** (o **`N`/`P`**).
 - Activa/desactiva la batería con **`Space`/`B`** y bloquea el BPM con **`T`**.
 - Laboratorio de movimientos (sin audio, para probar y depurar detección): `python -m composer.moves.lab` (o `--replay artifacts/diag_*.jsonl`).
 - Playera LED wearable sincronizada por BLE Low Energy: añade `--wearable ble --wearable-leds 25,10,25` (calibración de tramos: `python -m composer.wearable.cli --mode ble --test-segments`).
-- Diagnóstico en vivo (WAV + JSONL + reporte): `python -m composer.app --mode camera --style house --launch-engine --diagnose 30`.
-- Sin cámara: `python -m composer.app --mode mock --style house --launch-engine --seconds 20`.
+- Diagnóstico en vivo (WAV + JSONL + reporte): `python -m composer.app --mode camera --style lofi --launch-engine --diagnose 30`.
+- Sin cámara: `python -m composer.app --mode mock --style lofi --launch-engine --seconds 20`.
 
 ## Estructura del repositorio
 

@@ -6,8 +6,8 @@ from composer.styles import REGISTRY, STYLE_ORDER, StyleRegistry, get_style
 
 
 class StyleRegistryTests(unittest.TestCase):
-    def test_all_six_distinct_core_styles_load_and_validate(self):
-        expected = ('ambient', 'house', 'lofi', 'latin', 'synthwave', 'dnb')
+    def test_all_four_distinct_core_styles_load_and_validate(self):
+        expected = ('lofi', 'latin', 'synthwave', 'dnb')
         self.assertEqual(STYLE_ORDER, expected)
         # Ensure each style has a distinct musical/timbral identity (BPM default + preset combo).
         identities = set()
@@ -23,9 +23,9 @@ class StyleRegistryTests(unittest.TestCase):
             self.assertLessEqual(style.bpm_min, style.bpm_default)
             self.assertLessEqual(style.bpm_default, style.bpm_max)
             identities.add((style.presets, int(style.bpm_default), style.base_midi))
-        self.assertEqual(len(identities), 6)
+        self.assertEqual(len(identities), 4)
         drum_kits = {get_style(k).presets[3] for k in expected}
-        self.assertEqual(drum_kits, {12, 13, 14, 15, 16, 17})
+        self.assertEqual(drum_kits, {13, 14, 15, 16})
 
     def test_navigation_cycles_cleanly(self):
         first = STYLE_ORDER[0]
@@ -36,7 +36,7 @@ class StyleRegistryTests(unittest.TestCase):
     def test_custom_json_style_discovered_automatically(self):
         with tempfile.TemporaryDirectory() as tmp:
             preset_path = Path(tmp) / 'custom_test.json'
-            src = Path(__file__).resolve().parents[1] / 'composer/styles/presets/ambient.json'
+            src = Path(__file__).resolve().parents[1] / 'composer/styles/presets/lofi.json'
             data = json.loads(src.read_text(encoding='utf-8'))
             data['key'] = 'custom_test'
             data['label'] = 'Custom Test Style'

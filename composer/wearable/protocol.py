@@ -20,8 +20,6 @@ NUS_TX_CHAR_UUID = '6e400003-b5a3-f393-e0a9-e50e24dcca9e'  # ESP32 optional tele
 DEFAULT_DEVICE_NAME = 'CV-DAW-SHIRT'
 
 STYLE_PALETTE_IDS: dict[str, int] = {
-    'ambient': 0,    # Cyan / Deep Violet aurora
-    'house': 1,      # Warm Gold / Magenta / Club Cyan
     'lofi': 2,       # Cozy Amber / Rose Lo-Fi glow
     'latin': 3,      # Fiery Coral / Tropical Emerald
     'synthwave': 4,  # Neon Hot-Pink / Cyber Outrun Blue

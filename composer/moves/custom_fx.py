@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 DATASET = Path(__file__).resolve().parents[2] / 'datasets' / 'moves'
-DRUM_NOTES = {36, 37, 38, 39, 41, 42, 45, 46, 48, 49, 51, 56, 60, 61, 62, 64, 83}
+DRUM_NOTES = {36, 37, 38, 39, 41, 42, 45, 46, 48, 49, 51, 56, 60, 61, 62, 64}
 MOODS = ('bright', 'tension', 'drop')
 
 

@@ -75,11 +75,11 @@ class LimbMapperMode:
         limb_names = ('Brazo Izq', 'Brazo Der', 'Pierna Izq', 'Pierna Der')
         return f'{limb_names[limb_idx]} -> {INSTRUMENTS[nxt].label}'
 
-    def preset_events(self, frame: int = 0, christmas_override: bool = False) -> list[Event]:
+    def preset_events(self, frame: int = 0) -> list[Event]:
         evs: list[Event] = []
         for limb_idx, key in enumerate(self.limb_keys):
             spec = INSTRUMENTS[key]
-            pid = 24 if (christmas_override and limb_idx == 1 and spec.role not in ('drums', 'perc', 'bass')) else spec.preset_id
+            pid = spec.preset_id
             evs.append(Event(limb_idx, 4, pid, 0.0, frame))
         self.presets_dirty = False
         return evs
@@ -135,27 +135,7 @@ class LimbMapperMode:
                 events.append(Event(limb_idx, 0, note, vel, hit_frame))
             return
 
-        if spec.role == 'perc':
-            if limb_idx >= 2:
-                note = 62 if limb_idx == 3 else (39 if vel >= 0.70 else 61)
-            else:
-                note = 56 if height_0_1 >= 0.70 else (60 if height_0_1 >= 0.42 else 61)
-            events.append(Event(limb_idx, 0, note, max(0.68, vel), hit_frame))
-            return
-
-        if spec.role == 'bass':
-            # Deep, warm sustained Bass Root + 5th locked right under the active chord!
-            deg_off = 4 if (0.42 <= height_0_1 < 0.72) else (7 if height_0_1 >= 0.72 else 0)
-            bass_base = max(28, min(40, p.base_midi - 12))
-            midi = max(28, min(50, degree_to_midi(self.chord_degree + deg_off, bass_base, p.scale)))
-            dur = int(RATE * 0.85)
-            events.extend((
-                Event(limb_idx, 0, midi, max(0.68, vel), hit_frame),
-                Event(limb_limb := limb_idx, 1, midi, 0.0, hit_frame + dur),
-            ))
-            return
-
-        # Harmonic / Melodic Instruments (Grand Piano, Guitars, Rhodes, Synth, Christmas Bells):
+        # Harmonic / Melodic Instruments (Grand Piano, Guitars, Rhodes, Synth):
         if limb_idx == 0 and spec.chordal_on_left:
             chosen = self._select_shared_chord(height_0_1, features.torso_lean)
             chord_notes = voice_lead(
@@ -194,12 +174,11 @@ class LimbMapperMode:
         seconds: float,
         bpm: float,
         beat_active: bool,
-        christmas_active: bool = False,
         lookahead: int = 2400,
     ) -> list[Event]:
         events: list[Event] = []
         if self.presets_dirty:
-            events.extend(self.preset_events(0, christmas_override=christmas_active))
+            events.extend(self.preset_events())
 
         if self.next_frame is None:
             self.next_frame = frame + 512
@@ -246,8 +225,6 @@ class LimbMapperMode:
                 self._last_arm_hit[limb_idx] = seconds
                 vel = explicit_mv.intensity if explicit_mv is not None else clamp(0.42 + spd / 4.5, 0.42, 0.96)
                 spec = INSTRUMENTS[self.limb_keys[limb_idx]]
-                if christmas_active and limb_idx == 1 and spec.role not in ('drums', 'perc', 'bass'):
-                    spec = INSTRUMENTS['christmas_bells']
                 self._emit_limb_hit(
                     events, limb_idx=limb_idx, spec=spec, height_0_1=h_val,
                     velocity=vel, hit_frame=hit_frame, features=features,

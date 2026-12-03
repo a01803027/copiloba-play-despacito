@@ -171,7 +171,7 @@ class FullBodyMoveRecognitionTests(unittest.TestCase):
         self.assertGreaterEqual(len(jumps), 1)
 
     def test_composer_translates_all_moves_into_distinct_studio_events(self):
-        brain = Composer(seed=7, genre='house')
+        brain = Composer(seed=7, genre='synthwave')
         brain.update(Features(energy=.5), 0, 0.0)
 
         # HARD_PUNCH right -> octave lead stab + snare crack.

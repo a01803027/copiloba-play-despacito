@@ -11,27 +11,27 @@ cmake --build realtime/build-mac --parallel 4
 ## Band · Una persona dirige la banda
 
 ```bash
-.venv-mac/bin/python -m composer.app --mode camera --play-mode band --style house --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode band --style lofi --launch-engine
 ```
 
 Para usar las tomas grabadas de *quadradinho*, `kakaka` y otros movimientos, carga sus plantillas DTW.
 
 ```bash
-.venv-mac/bin/python -m composer.app --mode camera --play-mode band --style house --dtw-dir datasets/moves --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode band --style lofi --dtw-dir datasets/moves --launch-engine
 ```
 
-Estilos disponibles para `--style` o `--genre`: `ambient`, `house`, `lofi`, `latin`, `synthwave`, `dnb`, `unplugged` y `funk_band`.
+Estilos disponibles para `--style` o `--genre` son `lofi`, `latin`, `synthwave`, `dnb` y `unplugged`.
 
 ## Limbs · Un instrumento por extremidad
 
 ```bash
 .venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --launch-engine
-.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets piano,electric_guitar,electric_bass,drums --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode limbs --limb-presets nylon_guitar,electric_guitar,rhodes,drums --launch-engine
 ```
 
 Orden de las cuatro asignaciones: brazo izquierdo, brazo derecho, pierna izquierda, pierna derecha.
 
-Instrumentos disponibles: `piano`, `nylon_guitar`, `steel_guitar`, `electric_guitar`, `electric_bass`, `upright_bass`, `drums`, `latin_perc`, `rhodes`, `synth` y `christmas_bells`.
+Instrumentos disponibles en Limbs son `nylon_guitar`, `electric_guitar`, `rhodes`, `synth` y `drums`.
 
 ## Air · Guitarra, piano o batería en el aire
 
@@ -41,30 +41,28 @@ Instrumentos disponibles: `piano`, `nylon_guitar`, `steel_guitar`, `electric_gui
 .venv-mac/bin/python -m composer.app --mode camera --play-mode air --air-instrument drums --launch-engine
 ```
 
-- **Guitarra.** Elige el acorde con la altura de la mano izquierda y rasguea con la derecha.
-- **Piano.** Toca hacia abajo con ambas manos. Agáchate para sostener las notas.
-- **Batería.** Golpea hacia abajo con las manos. Las piernas controlan los pedales.
+La guitarra tiene seis cuerdas; el piano usa el mismo teclado para ambas manos.
+Para la batería, consulta el [mapa de alturas y pedales](INSTRUMENT_REDESIGN.md).
 
-Añade `--christmas` para activar el efecto navideño al iniciar en los modos individuales.
-
-## Ensemble · Una banda de hasta ocho personas
+## Ensemble · Una banda de hasta cuatro personas
 
 ```bash
-.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-players 8 --launch-engine
+.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-players 4 --launch-engine
 ```
 
-`--ensemble-players` admite de 1 a 8 y el valor predeterminado es 4. En la vista espejo, si todos entran juntos, los puestos arrancan de izquierda a derecha con guitarra, batería, maracas, bajo, piano, congas, cencerro y cascabeles. Los números sobre la imagen identifican los puestos. La detección multipersona usa MediaPipe.
+Los puestos 1–4 empiezan con congas, guitarra, piano y batería.
+Pulsa el número de un puesto y luego **I** para cambiar o intercambiar
+instrumentos. Consulta las [asignaciones y sensibilidad](INSTRUMENT_REDESIGN.md).
 
 ## Atajos en la ventana
 
 | Tecla | Band, Limbs y Air | Ensemble |
 | --- | --- | --- |
-| `1`–`8` | Escoge estilo | Selecciona un puesto habilitado |
+| `1`–`5` | Escoge estilo | Usa `1`–`4` para seleccionar un puesto |
 | `I` | Siguiente estilo, configuración de extremidades o instrumento Air | Cambia el instrumento del puesto. Si está asignado, intercambia instrumentos |
 | `M` | Alterna Band, Limbs y Air | |
 | `Z`, `X`, `C`, `V` | Cambia el instrumento de una extremidad en el orden anterior y activa Limbs | |
 | `N` / `P` o `]` / `[` | Estilo siguiente o anterior | |
-| `J` | Activa o desactiva el efecto navideño | |
 | `T` | Bloquea o libera el tempo | |
 | `B` o espacio | Activa o desactiva la base rítmica | |
 | `q` | Sale | Sale. También funciona `Esc` |
@@ -75,16 +73,16 @@ Sustituye `ruta/al/video.mp4` por tu archivo. Puedes usar cualquiera de los cuat
 
 ```bash
 # Video con detección de varias personas
-.venv-mac/bin/python -m composer.app --mode video --video ruta/al/video.mp4 --play-mode ensemble --ensemble-players 8 --launch-engine
+.venv-mac/bin/python -m composer.app --mode video --video ruta/al/video.mp4 --play-mode ensemble --ensemble-players 4 --launch-engine
 
-# Ensamble simulado de ocho personas durante 10 segundos
-.venv-mac/bin/python -m composer.app --mode mock --play-mode ensemble --ensemble-players 8 --launch-engine --seconds 10
+# Ensamble simulado de cuatro personas durante 10 segundos
+.venv-mac/bin/python -m composer.app --mode mock --play-mode ensemble --ensemble-players 4 --launch-engine --seconds 10
 
 # Grabar una sesión real hasta pulsar q
-.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-players 8 --launch-engine --live-record artifacts/ensayo.wav
+.venv-mac/bin/python -m composer.app --mode camera --play-mode ensemble --ensemble-players 4 --launch-engine --live-record artifacts/ensayo.wav
 
 # Renderizar un WAV sin dispositivo de audio
-.venv-mac/bin/python -m composer.app --mode mock --play-mode ensemble --ensemble-players 8 --launch-engine --offline-audio --seconds 10 --record artifacts/demo-ensamble.wav
+.venv-mac/bin/python -m composer.app --mode mock --play-mode ensemble --ensemble-players 4 --launch-engine --offline-audio --seconds 10 --record artifacts/demo-ensamble.wav
 
 # Diagnóstico de banda en vivo con WAV, JSONL y reporte
 .venv-mac/bin/python -m composer.app --mode camera --play-mode band --dtw-dir datasets/moves --launch-engine --diagnose 20
